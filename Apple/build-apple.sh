@@ -12,6 +12,11 @@ ROOT="$(cd .. && pwd)"
 OUT="$ROOT/artifacts/apple/dist"
 mkdir -p "$OUT"
 APP='WushiZip.App/WushiZip.App.csproj'
+verify_assets() {
+  test -s "$1/cover.mp4"
+  echo "711c41754b12e60d8e9dcf403c3d747173a07493abafffe97e60d99dc598fbba  $1/7z.sfx" | shasum -a 256 -c -
+}
+python3 ../scripts/build/restore_inputs.py apple
 dotnet restore "$APP" -p:NuGetAudit=false
 for RID in maccatalyst-arm64 maccatalyst-x64; do
   dotnet publish "$APP" -c Release -f net11.0-maccatalyst -r "$RID" \
@@ -19,6 +24,7 @@ for RID in maccatalyst-arm64 maccatalyst-x64; do
   APP_BUNDLE="$(find "$ROOT/artifacts/apple/WushiZip.App/bin/Release/net11.0-maccatalyst/$RID" -maxdepth 2 -name '*.app' -type d -print -quit)"
   test -n "$APP_BUNDLE"
   test -f "$APP_BUNDLE/Contents/Info.plist"
+  verify_assets "$APP_BUNDLE/Contents/Resources"
   EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_BUNDLE/Contents/Info.plist")"
   file "$APP_BUNDLE/Contents/MacOS/$EXECUTABLE" | grep 'Mach-O'
   codesign --force --deep --sign - "$APP_BUNDLE"
@@ -32,11 +38,13 @@ done
 dotnet build "$APP" -c Release -f net11.0-ios -r iossimulator-arm64 -p:AppleTargetFramework=net11.0-ios -p:EnableCodeSigning=false -p:NuGetAudit=false
 SIMULATOR="$(find "$ROOT/artifacts/apple/WushiZip.App/bin/Release/net11.0-ios/iossimulator-arm64" -maxdepth 2 -name '*.app' -type d -print -quit)"
 test -n "$SIMULATOR"
+verify_assets "$SIMULATOR"
 ditto -c -k --sequesterRsrc --keepParent "$SIMULATOR" "$OUT/wushiZIP-ios-simulator-arm64.zip"
 # Device-target code still needs the owner's Apple signing identity for installation.
 dotnet publish "$APP" -c Release -f net11.0-ios -r ios-arm64 -p:AppleTargetFramework=net11.0-ios -p:EnableCodeSigning=false -p:BuildIpa=false -p:ArchiveOnBuild=false -p:NuGetAudit=false
 DEVICE="$(find "$ROOT/artifacts/apple/WushiZip.App/bin/Release/net11.0-ios/ios-arm64" -maxdepth 2 -name '*.app' -type d -print -quit)"
 test -n "$DEVICE"
+verify_assets "$DEVICE"
 IPA_STAGE="$(mktemp -d)"
 mkdir -p "$IPA_STAGE/Payload"
 ditto "$DEVICE" "$IPA_STAGE/Payload/wushiZIP.app"

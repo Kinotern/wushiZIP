@@ -134,6 +134,14 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: Apple/global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Restore verified SFX module
+        run: python scripts/build/restore_inputs.py apple
+      - name: Test Apple archive operations
+        working-directory: Apple
+        run: dotnet run --project WushiZip.Tests/WushiZip.Tests.csproj -c Release
       - name: Install Apple workloads
         working-directory: Apple
         run: dotnet workload install maui-ios maui-maccatalyst --version 11.0.101.2

@@ -2,17 +2,15 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using SharpCompress.Archives;
 using SharpCompress.Compressors.BZip2;
-using SharpCompress.Compressors.LZMA;
-using SharpCompress.Compressors.Xz;
 using SharpCompress.Readers;
 
 namespace WushiZip.Core;
 
-public enum ArchiveKind { Zip, Tar, TarGzip, TarBzip2 }
+public enum ArchiveKind { Zip, Tar, TarGzip, TarBzip2, TarZstd, Gzip, Bzip2, Zstd, SevenZip, Sfx, Enc, Mp4, Mp4ZArchiver, Apate }
 public sealed record ArchiveProgress(string Message, int Percent);
 
 /// <summary>Portable first-stage archive operations shared by iOS and Mac Catalyst.</summary>
-public static class ArchiveService
+public static partial class ArchiveService
 {
     private const long MaxExpandedBytes = 50L * 1024 * 1024 * 1024;
     private const int MaxEntries = 100_000;
@@ -24,11 +22,27 @@ public static class ArchiveService
         ArchiveKind.Tar => ".tar",
         ArchiveKind.TarGzip => ".tar.gz",
         ArchiveKind.TarBzip2 => ".tar.bz2",
+        ArchiveKind.TarZstd => ".tar.zst",
+        ArchiveKind.Gzip => ".gz",
+        ArchiveKind.Bzip2 => ".bz2",
+        ArchiveKind.Zstd => ".zst",
+        ArchiveKind.SevenZip => ".7z",
+        ArchiveKind.Sfx => ".exe",
+        ArchiveKind.Enc => ".enc",
+        ArchiveKind.Mp4 or ArchiveKind.Mp4ZArchiver or ArchiveKind.Apate => ".mp4",
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 
+    public static bool IsSingleFile(ArchiveKind kind) => kind is ArchiveKind.Gzip or ArchiveKind.Bzip2 or ArchiveKind.Zstd;
+
     public static async Task<string> CreateAsync(IReadOnlyList<string> inputs, string outputPath,
-        ArchiveKind kind, IProgress<ArchiveProgress>? progress = null, CancellationToken cancellationToken = default)
+        ArchiveKind kind, IProgress<ArchiveProgress>? progress = null, CancellationToken cancellationToken = default,
+        CompressionLevel level = CompressionLevel.Optimal)
+        => (await CreatePackageAsync(inputs, outputPath, new PackageOptions(kind, level), progress, cancellationToken)).Single();
+
+    private static async Task<string> CreatePlainAsync(IReadOnlyList<string> inputs, string outputPath,
+        ArchiveKind kind, IProgress<ArchiveProgress>? progress = null, CancellationToken cancellationToken = default,
+        CompressionLevel level = CompressionLevel.Optimal)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (inputs.Count == 0) throw new IOException("请先添加要压缩的文件。");
@@ -43,106 +57,112 @@ public static class ArchiveService
                 throw new IOException("输出文件不能位于待压缩的文件夹中。");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        bool single = IsSingleFile(kind);
+        if (single && (sources.Length != 1 || !File.Exists(sources[0])))
+            throw new IOException("此格式只支持单个文件。多个文件请选用 TAR 或 ZIP 格式。");
+        var items = ExpandSources(sources);
+        string stage = Path.Combine(Path.GetDirectoryName(output)!, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
+            await using (var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, true))
+            {
+                if (kind == ArchiveKind.Zip)
+                {
+                    using var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true);
+                    for (int index = 0; index < items.Count; index++)
+                    {
+                        var item = items[index];
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var entry = archive.CreateEntry(item.EntryName, level);
+                        if (!item.EntryName.EndsWith('/'))
+                        {
+                            await using var input = File.OpenRead(item.FullPath);
+                            await using var destination = entry.Open();
+                            await input.CopyToAsync(destination, BufferSize, cancellationToken);
+                        }
+                        progress?.Report(new("正在创建 ZIP", (index + 1) * 99 / items.Count));
+                    }
+                }
+                else if (kind == ArchiveKind.Bzip2 && new FileInfo(items[0].FullPath).Length == 0)
+                {
+                    // SharpCompress 0.39 cannot finalize an empty block. BZh9, end marker, zero CRC.
+                    await file.WriteAsync(Convert.FromHexString("425A683917724538509000000000"), cancellationToken);
+                }
+                else
+                {
+                    await using Stream encoded = kind switch
+                    {
+                        ArchiveKind.Tar => file,
+                        ArchiveKind.TarGzip or ArchiveKind.Gzip => new GZipStream(file, level, leaveOpen: true),
+                        ArchiveKind.TarBzip2 or ArchiveKind.Bzip2 => new BZip2Stream(file, SharpCompress.Compressors.CompressionMode.Compress, false),
+                        ArchiveKind.TarZstd or ArchiveKind.Zstd => new ZstdSharp.CompressionStream(file, level switch
+                        {
+                            CompressionLevel.Fastest => 1, CompressionLevel.SmallestSize => 12, _ => 3
+                        }),
+                        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+                    };
+                    string message = "正在创建 " + Extension(kind)[1..].ToUpperInvariant();
+                    if (single)
+                    {
+                        await using var input = File.OpenRead(items[0].FullPath);
+                        byte[] buffer = new byte[BufferSize];
+                        int read;
+                        while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
+                        {
+                            await encoded.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                            progress?.Report(new(message, (int)(input.Position * 99 / Math.Max(1, input.Length))));
+                        }
+                    }
+                    else
+                    {
+                        await using var writer = new TarWriter(encoded, TarEntryFormat.Pax, leaveOpen: true);
+                        for (int i = 0; i < items.Count; i++)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var item = items[i];
+                            bool directory = item.EntryName.EndsWith('/');
+                            await using var input = directory ? null : File.OpenRead(item.FullPath);
+                            var entry = new PaxTarEntry(directory ? TarEntryType.Directory : TarEntryType.RegularFile, item.EntryName);
+                            if (input != null) entry.DataStream = input;
+                            await writer.WriteEntryAsync(entry, cancellationToken);
+                            progress?.Report(new(message, (i + 1) * 99 / items.Count));
+                        }
+                    }
+                }
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            if (kind == ArchiveKind.Zip)
-            {
-                await using var outputStream = new FileStream(output, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, BufferSize, true);
-                using var archive = new ZipArchive(outputStream, ZipArchiveMode.Create, leaveOpen: true);
-                List<FileItem> files = ExpandSources(sources);
-                int completed = 0;
-                foreach (FileItem item in files)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    ZipArchiveEntry entry = archive.CreateEntry(item.EntryName, CompressionLevel.Optimal);
-                    await using var input = new FileStream(item.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
-                    await using var destination = entry.Open();
-                    await input.CopyToAsync(destination, BufferSize, cancellationToken);
-                    completed++;
-                    progress?.Report(new ArchiveProgress("正在创建 ZIP", files.Count == 0 ? 100 : completed * 100 / files.Count));
-                }
-            }
-            else if (kind == ArchiveKind.TarBzip2)
-            {
-                await using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, true);
-                var bzip2 = new BZip2Stream(file, SharpCompress.Compressors.CompressionMode.Compress, false);
-                try
-                {
-                    using var writer = new TarWriter(bzip2, TarEntryFormat.Pax, leaveOpen: true);
-                    List<TarItem> items = ExpandTarSources(sources);
-                    int completed = 0;
-                    foreach (TarItem item in items)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (item.IsDirectory) writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, item.EntryName));
-                        else
-                        {
-                            await using var input = new FileStream(item.FullPath!, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
-                            var entry = new PaxTarEntry(TarEntryType.RegularFile, item.EntryName) { DataStream = input };
-                            writer.WriteEntry(entry);
-                        }
-                        completed++;
-                        progress?.Report(new ArchiveProgress("正在创建 TAR.BZ2", items.Count == 0 ? 100 : completed * 100 / items.Count));
-                    }
-                }
-                finally { await bzip2.DisposeAsync(); }
-            }
-            else
-            {
-                await using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, true);
-                Stream tarStream = kind == ArchiveKind.TarGzip ? new GZipStream(file, CompressionLevel.Optimal, leaveOpen: true) : file;
-                try
-                {
-                    using var writer = new TarWriter(tarStream, TarEntryFormat.Pax, leaveOpen: true);
-                    List<TarItem> items = ExpandTarSources(sources);
-                    int completed = 0;
-                    foreach (TarItem item in items)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (item.IsDirectory) writer.WriteEntry(new PaxTarEntry(TarEntryType.Directory, item.EntryName));
-                        else
-                        {
-                            await using var input = new FileStream(item.FullPath!, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
-                            var entry = new PaxTarEntry(TarEntryType.RegularFile, item.EntryName) { DataStream = input };
-                            writer.WriteEntry(entry);
-                        }
-                        completed++;
-                        progress?.Report(new ArchiveProgress(kind == ArchiveKind.Tar ? "正在创建 TAR" : "正在创建 TAR.GZ", items.Count == 0 ? 100 : completed * 100 / items.Count));
-                    }
-                }
-                finally
-                {
-                    if (!ReferenceEquals(tarStream, file)) await tarStream.DisposeAsync();
-                }
-            }
-            progress?.Report(new ArchiveProgress("压缩完成", 100));
+            File.Move(stage, output);
             return output;
         }
         catch
         {
-            TryDelete(output);
+            TryDelete(stage);
             throw;
         }
     }
 
     public static async Task<IReadOnlyList<string>> ExtractAsync(string archivePath, string destinationDirectory,
-        IProgress<ArchiveProgress>? progress = null, CancellationToken cancellationToken = default, string? password = null)
+        IProgress<ArchiveProgress>? progress = null, CancellationToken cancellationToken = default, string? password = null,
+        Func<string, bool>? selection = null)
     {
         string source = Path.GetFullPath(archivePath);
         if (!File.Exists(source)) throw new FileNotFoundException("压缩包不存在。", source);
+        if (Wrapped(source))
+        {
+            using var work = new Scratch();
+            string payload = await UnwrapAsync(source, work.Folder, password, progress, cancellationToken);
+            return await ExtractAsync(payload, destinationDirectory, progress, cancellationToken, password, selection);
+        }
         string name = Path.GetFileName(source);
         bool zip = name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
-        bool gzipTar = name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase);
-        bool bzipTar = name.EndsWith(".tar.bz2", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tbz", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tbz2", StringComparison.OrdinalIgnoreCase);
-        bool xzTar = name.EndsWith(".tar.xz", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txz", StringComparison.OrdinalIgnoreCase);
-        bool lzipTar = name.EndsWith(".tar.lz", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tar.lzip", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tlz", StringComparison.OrdinalIgnoreCase);
-        bool tar = gzipTar || bzipTar || xzTar || lzipTar || name.EndsWith(".tar", StringComparison.OrdinalIgnoreCase);
+        string? tarFormat = TarCompression(name.ToLowerInvariant());
+        bool tar = tarFormat != null;
         bool sevenZip = name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase);
-        bool rawCompressed = IsRawCompressionFormat(name);
+        bool rawCompressed = !tar && IsRawCompressionFormat(name);
         bool sharpReaderFormat = !zip && !tar && !sevenZip && !rawCompressed && IsSharpReaderFormat(name);
         if (!zip && !tar && !sevenZip && !sharpReaderFormat && !rawCompressed)
-            throw new NotSupportedException("Apple 版暂不支持此格式。当前支持 ZIP、TAR、TAR.GZ、7Z、RAR、TAR.BZ2、TAR.XZ 和 TAR.LZip 等格式。");
+            throw new NotSupportedException("暂不支持此格式。请选择 ZIP、7Z、RAR、TAR、GZ、BZ2、XZ、LZip、ZST 或相应的压缩 TAR。");
 
         string root = Path.GetFullPath(destinationDirectory);
         Directory.CreateDirectory(root);
@@ -151,24 +171,38 @@ public static class ArchiveService
         int count = 0;
         if (sevenZip)
         {
-            await ExtractSevenZipAsync(source, root, extracted, progress, cancellationToken, password);
+            await ExtractSevenZipAsync(source, root, extracted, progress, cancellationToken, password, selection);
         }
         else if (rawCompressed)
         {
-            await ExtractRawCompressedFileAsync(source, root, extracted, progress, cancellationToken);
+            if (selection?.Invoke(Path.GetFileNameWithoutExtension(name)) != false)
+                await ExtractRawCompressedFileAsync(source, root, extracted, progress, cancellationToken);
         }
         else if (sharpReaderFormat)
         {
-            await ExtractWithSharpReaderAsync(source, root, extracted, progress, cancellationToken, password);
+            await ExtractWithSharpReaderAsync(source, root, extracted, progress, cancellationToken, password, selection);
         }
         else if (zip)
         {
             await using var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
             using var archive = new ZipArchive(file, ZipArchiveMode.Read);
+            if (archive.Entries.Count > MaxEntries) throw new IOException("压缩包条目数超过安全限制。");
+            bool encrypted = archive.Entries.Any(entry => entry.IsEncrypted && selection?.Invoke(entry.FullName) != false);
+            if (encrypted && string.IsNullOrEmpty(password)) throw new IOException("此压缩包需要密码，请输入解压密码后重试。");
+            // Use central-directory attributes for link checks, including password-protected entries.
+            // The streaming SharpCompress ZIP reader has no implementation of Entry.Attrib.
+            if (encrypted) ZipAuthentication.Verify(source, password!, System.Text.Encoding.UTF8, cancellationToken);
+            using var protectedZip = encrypted ? SharpCompress.Archives.Zip.ZipArchive.Open(source, new ReaderOptions
+            {
+                Password = password, ArchiveEncoding = new SharpCompress.Common.ArchiveEncoding { Password = System.Text.Encoding.UTF8 }
+            }) : null;
+            var protectedEntries = protectedZip?.Entries.Take(MaxEntries + 1).ToArray();
+            if (protectedEntries != null && protectedEntries.Length != archive.Entries.Count) throw new InvalidDataException("ZIP 目录条目数量不一致。");
             foreach (ZipArchiveEntry entry in archive.Entries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (++count > MaxEntries) throw new IOException("压缩包条目数超过安全限制。");
+                count++;
+                if (selection?.Invoke(entry.FullName) == false) continue;
                 string target = SafeTarget(root, entry.FullName);
                 bool directory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
                 int unixType = (entry.ExternalAttributes >> 16) & 0xF000;
@@ -177,9 +211,15 @@ public static class ArchiveService
                 if (entry.Length < 0 || entry.Length > MaxExpandedBytes || totalBytes > MaxExpandedBytes - entry.Length)
                     throw new IOException("压缩包解压后会超过 50 GiB 安全限制。");
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                await using var input = entry.Open();
+                var protectedEntry = entry.IsEncrypted ? protectedEntries![count - 1] : null;
+                if (protectedEntry != null && (protectedEntry.Size != entry.Length || !protectedEntry.IsEncrypted ||
+                    NormalizeEntry(protectedEntry.Key ?? "") != NormalizeEntry(entry.FullName)))
+                    throw new InvalidDataException("加密 ZIP 条目信息不一致。");
+                await using var input = protectedEntry?.OpenEntryStream() ?? entry.Open();
                 await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, true);
-                totalBytes += await CopyBoundedAsync(input, output, entry.Length, totalBytes, cancellationToken);
+                // AES AE-2 uses the authenticated stream instead of a ZIP CRC field.
+                uint? crc = entry.IsEncrypted && entry.Crc32 == 0 ? null : entry.Crc32;
+                totalBytes += await CopyBoundedAsync(input, output, entry.Length, totalBytes, cancellationToken, crc);
                 extracted.Add(target);
                 progress?.Report(new ArchiveProgress("正在解压 ZIP", archive.Entries.Count == 0 ? 100 : count * 100 / archive.Entries.Count));
             }
@@ -187,11 +227,7 @@ public static class ArchiveService
         else
         {
             await using var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
-            Stream tarStream = gzipTar ? new GZipStream(file, CompressionMode.Decompress, leaveOpen: true)
-                : bzipTar ? new BZip2Stream(file, SharpCompress.Compressors.CompressionMode.Decompress, true)
-                : xzTar ? new XZStream(file)
-                : lzipTar ? new LZipStream(file, SharpCompress.Compressors.CompressionMode.Decompress)
-                : file;
+            Stream tarStream = OpenDecodedStream(file, tarFormat!);
             try
             {
                 using var reader = new TarReader(tarStream, leaveOpen: true);
@@ -200,6 +236,7 @@ public static class ArchiveService
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (++count > MaxEntries) throw new IOException("压缩包条目数超过安全限制。");
+                    if (selection?.Invoke(entry.Name) == false) continue;
                     string target = SafeTarget(root, entry.Name);
                     if (entry.EntryType == TarEntryType.Directory) { Directory.CreateDirectory(target); continue; }
                     if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
@@ -211,8 +248,7 @@ public static class ArchiveService
                     Stream input = entry.DataStream ?? Stream.Null;
                     totalBytes += await CopyBoundedAsync(input, output, entry.Length, totalBytes, cancellationToken);
                     extracted.Add(target);
-                    string formatName = gzipTar ? "TAR.GZ" : bzipTar ? "TAR.BZ2" : xzTar ? "TAR.XZ" : lzipTar ? "TAR.LZip" : "TAR";
-                    progress?.Report(new ArchiveProgress("正在解压 " + formatName, 0));
+                    progress?.Report(new("正在解压 TAR", (int)Math.Min(99, file.Position * 100 / Math.Max(1, file.Length))));
                 }
             }
             finally
@@ -224,28 +260,20 @@ public static class ArchiveService
         return extracted;
     }
 
-    private static bool IsSharpReaderFormat(string name) => new[]
-    {
-        ".rar", ".rar4", ".rar5", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz",
-        ".tar.lz", ".tar.lzip", ".tlz", ".gz"
-    }.Any(extension => name.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+    private static bool IsSharpReaderFormat(string name) => Path.GetExtension(name).ToLowerInvariant() is ".rar" or ".rar4" or ".rar5";
 
-    private static bool IsRawCompressionFormat(string name) =>
-        (name.EndsWith(".bz2", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".tar.bz2", StringComparison.OrdinalIgnoreCase)) ||
-        (name.EndsWith(".xz", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".tar.xz", StringComparison.OrdinalIgnoreCase)) ||
-        (name.EndsWith(".lzip", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".tar.lzip", StringComparison.OrdinalIgnoreCase)) ||
-        (name.EndsWith(".lz", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".tar.lz", StringComparison.OrdinalIgnoreCase));
+    private static bool IsRawCompressionFormat(string name) => Path.GetExtension(name).ToLowerInvariant() is
+        ".gz" or ".bz2" or ".xz" or ".lzip" or ".lz" or ".zst" or ".zstd";
 
     private static async Task ExtractRawCompressedFileAsync(string source, string root, List<string> extracted,
         IProgress<ArchiveProgress>? progress, CancellationToken cancellationToken)
     {
         await using var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
         string name = Path.GetFileName(source);
-        Stream decoded = name.EndsWith(".bz2", StringComparison.OrdinalIgnoreCase)
-            ? await Task.Run<Stream>(() => new BZip2Stream(file, SharpCompress.Compressors.CompressionMode.Decompress, true), cancellationToken)
-            : name.EndsWith(".xz", StringComparison.OrdinalIgnoreCase)
-                ? await Task.Run<Stream>(() => new XZStream(file), cancellationToken)
-                : await Task.Run<Stream>(() => new LZipStream(file, SharpCompress.Compressors.CompressionMode.Decompress), cancellationToken);
+        Stream decoded = OpenDecodedStream(file, Path.GetExtension(name).ToLowerInvariant() switch
+        {
+            ".gz" => "gzip", ".bz2" => "bzip2", ".xz" => "xz", ".zst" or ".zstd" => "zstd", _ => "lzip"
+        });
         await using (decoded)
         {
             string target = SafeTarget(root, Path.GetFileNameWithoutExtension(name));
@@ -258,7 +286,7 @@ public static class ArchiveService
     }
 
     private static async Task ExtractSevenZipAsync(string source, string root, List<string> extracted,
-        IProgress<ArchiveProgress>? progress, CancellationToken cancellationToken, string? password)
+        IProgress<ArchiveProgress>? progress, CancellationToken cancellationToken, string? password, Func<string, bool>? selection)
     {
         await using var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
         using var archive = await Task.Run(() => ArchiveFactory.Open(file, new ReaderOptions { Password = password }), cancellationToken);
@@ -273,7 +301,9 @@ public static class ArchiveService
         {
             cancellationToken.ThrowIfCancellationRequested();
             count++;
-            if (entry.IsEncrypted && string.IsNullOrEmpty(password)) throw new IOException("此压缩包需要密码，请输入解压密码后重试。");
+            if (selection?.Invoke(entry.Key ?? "") == false) continue;
+            // Empty 7Z files and directories have no coder stream. SharpCompress reports them as encrypted.
+            if (entry.Size > 0 && entry.IsEncrypted && string.IsNullOrEmpty(password)) throw new IOException("此压缩包需要密码，请输入解压密码后重试。");
             if (entry.LinkTarget is not null) throw new IOException("压缩包包含链接，已停止解压。");
             string target = SafeTarget(root, entry.Key ?? string.Empty);
             if (entry.IsDirectory)
@@ -285,10 +315,10 @@ public static class ArchiveService
                 if (entry.Size < 0 || entry.Size > MaxExpandedBytes || totalBytes > MaxExpandedBytes - entry.Size)
                     throw new IOException("压缩包解压后会超过 50 GiB 安全限制。");
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                await using var input = await Task.Run(() => entry.OpenEntryStream(), cancellationToken);
+                await using var input = entry.Size == 0 ? Stream.Null : await Task.Run(() => entry.OpenEntryStream(), cancellationToken);
                 await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, true);
                 totalBytes += await CopyBoundedAsync(input, output, entry.Size, totalBytes, cancellationToken);
-                if (!entry.IsComplete) throw new IOException("压缩包条目校验未完成。");
+                if (entry.Size > 0 && !entry.IsComplete) throw new IOException("压缩包条目校验未完成。");
                 extracted.Add(target);
             }
             int percent = archive.TotalUncompressSize > 0
@@ -299,7 +329,7 @@ public static class ArchiveService
     }
 
     private static async Task ExtractWithSharpReaderAsync(string source, string root, List<string> extracted,
-        IProgress<ArchiveProgress>? progress, CancellationToken cancellationToken, string? password)
+        IProgress<ArchiveProgress>? progress, CancellationToken cancellationToken, string? password, Func<string, bool>? selection)
     {
         await using var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, true);
         using var reader = await Task.Run(() => ReaderFactory.Open(file, new ReaderOptions { Password = password }), cancellationToken);
@@ -310,8 +340,10 @@ public static class ArchiveService
             cancellationToken.ThrowIfCancellationRequested();
             if (++count > MaxEntries) throw new IOException("压缩包条目数超过安全限制。");
             var entry = reader.Entry;
+            if (selection?.Invoke(entry.Key ?? "") == false) continue;
             if (entry.IsEncrypted && string.IsNullOrEmpty(password)) throw new IOException("此压缩包需要密码，请输入解压密码后重试。");
-            if (entry.LinkTarget is not null) throw new IOException("压缩包包含链接，已停止解压。");
+            if (entry.LinkTarget is not null)
+                throw new IOException("压缩包包含链接，已停止解压。");
             string target = SafeTarget(root, entry.Key ?? string.Empty);
             if (entry.IsDirectory)
             {
@@ -334,7 +366,6 @@ public static class ArchiveService
     }
 
     private sealed record FileItem(string FullPath, string EntryName);
-    private sealed record TarItem(string? FullPath, string EntryName, bool IsDirectory);
 
     private static List<FileItem> ExpandSources(IEnumerable<string> sources)
     {
@@ -353,33 +384,10 @@ public static class ArchiveService
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("不压缩符号链接或重解析点。");
         if (Directory.Exists(path))
         {
+            result.Add(new FileItem(path, entryName.Replace((char)92, '/') + "/"));
             foreach (string child in Directory.EnumerateFileSystemEntries(path)) Add(child, entryName + "/" + Path.GetFileName(child), result);
         }
         else result.Add(new FileItem(path, entryName.Replace('\\', '/')));
-        if (result.Count > MaxEntries) throw new IOException("输入文件数量超过 100000 个。");
-    }
-
-    private static List<TarItem> ExpandTarSources(IEnumerable<string> sources)
-    {
-        var result = new List<TarItem>();
-        var usedNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string source in sources)
-        {
-            string name = Path.GetFileName(source.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            AddTar(source, UniqueRootName(name, usedNames), result);
-        }
-        return result;
-    }
-
-    private static void AddTar(string path, string entryName, List<TarItem> result)
-    {
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("不压缩符号链接或重解析点。");
-        if (Directory.Exists(path))
-        {
-            result.Add(new TarItem(null, entryName + "/", true));
-            foreach (string child in Directory.EnumerateFileSystemEntries(path)) AddTar(child, entryName + "/" + Path.GetFileName(child), result);
-        }
-        else result.Add(new TarItem(path, entryName.Replace('\\', '/'), false));
         if (result.Count > MaxEntries) throw new IOException("输入文件数量超过 100000 个。");
     }
 
@@ -417,19 +425,24 @@ public static class ArchiveService
         return path.StartsWith(prefix, StringComparison.Ordinal);
     }
 
-    private static async Task<long> CopyBoundedAsync(Stream input, Stream output, long? expectedLength, long alreadyWritten, CancellationToken cancellationToken)
+    internal static async Task<long> CopyBoundedAsync(Stream input, Stream output, long? expectedLength, long alreadyWritten,
+        CancellationToken cancellationToken, uint? expectedCrc = null)
     {
         byte[] buffer = new byte[BufferSize];
         long copied = 0;
+        uint crc = uint.MaxValue;
         int read;
         while ((read = await input.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
         {
             copied = checked(copied + read);
-            if (expectedLength.HasValue && copied > expectedLength.Value || alreadyWritten > MaxExpandedBytes - copied)
+            if (expectedLength.HasValue && copied > expectedLength.Value) throw new InvalidDataException("解压数据超出条目声明长度。");
+            if (alreadyWritten > MaxExpandedBytes - copied)
                 throw new IOException("解压数据超过安全限制。");
+            if (expectedCrc.HasValue) crc = FileChecksums.UpdateCrc(crc, buffer.AsSpan(0, read));
             await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
         }
-        if (expectedLength.HasValue && copied != expectedLength.Value) throw new IOException("压缩包中的文件长度校验失败。");
+        if (expectedLength.HasValue && copied != expectedLength.Value) throw new InvalidDataException("压缩包中的文件长度校验失败。");
+        if (expectedCrc.HasValue && ~crc != expectedCrc.Value) throw new InvalidDataException("文件 CRC-32 校验失败。");
         return copied;
     }
 

@@ -37,7 +37,7 @@ def restore(root, base, item):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=("windows", "android", "all"))
+    parser.add_argument("profile", choices=("windows", "android", "apple", "all"))
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args()
     root = args.root.resolve()

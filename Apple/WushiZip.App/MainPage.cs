@@ -2,52 +2,105 @@ using WushiZip.Core;
 
 namespace WushiZip.App;
 
-public sealed class MainPage : ContentPage
+public sealed partial class MainPage : ContentPage
 {
-    private readonly List<string> inputs = new();
+    private readonly List<ImportedFile> imports = new();
+    private readonly Dictionary<ImportedFile, string> filePasswords = new();
     private readonly List<string> results = new();
     private readonly List<Button> operationButtons = new();
     private readonly VerticalStackLayout fileList = new() { Spacing = 8 };
     private readonly Picker formatPicker = new() { Title = "压缩格式" };
+    private readonly Picker levelPicker = new() { Title = "压缩级别" };
+    private readonly Label formatHint = new() { FontSize = 13, TextColor = Color.FromArgb("#626985") };
+    private static readonly ArchiveKind[] Formats = Enum.GetValues<ArchiveKind>();
+    private ArchiveKind Format => Formats[Math.Max(0, formatPicker.SelectedIndex)];
     private readonly Entry outputName = new() { Text = "wushiZIP-archive", Placeholder = "压缩包名称" };
-    private readonly Entry extractionPassword = new() { Placeholder = "7Z / RAR 密码（支持中文、日文等）", IsPassword = true, ClearButtonVisibility = ClearButtonVisibility.WhileEditing };
+    private readonly Entry extractionPassword = new() { Placeholder = "统一解压密码", IsPassword = true, ClearButtonVisibility = ClearButtonVisibility.WhileEditing };
+    private readonly Entry encPassword = new() { Placeholder = "ENC 独立解压密码（留空用统一密码）", IsPassword = true };
+    private readonly Entry createPassword = new() { IsPassword = true, IsTextPredictionEnabled = false, IsSpellCheckEnabled = false };
+    private readonly Entry volume = new() { Placeholder = "分卷大小：100M、1G 或字节数，留空不分卷" };
+    private readonly Picker encVersion = new() { Title = "ENC 版本", Items = { "SSE v4 · BLAKE3", "SSE v3 · BLAKE2b" }, SelectedIndex = 0 };
+    private readonly Picker encAlgorithm = new() { Title = "ENC 加密算法" };
+    private readonly VerticalStackLayout packageSettings = new() { Spacing = 8 };
+    private readonly Grid createPasswordRow = new() { ColumnSpacing = 8, ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
+    private readonly Button coverButton = MakeButton("选择 MP4 封面（可选）", "#313C70");
+    private ImportedFile? cover;
     private readonly ProgressBar progress = new() { Progress = 0 };
     private readonly Button cancelButton = MakeButton("取消任务", "#E8EAF3");
+
     private CancellationTokenSource? activeOperation;
-    private readonly Label status = new() { Text = "可解压 ZIP、TAR、7Z、RAR 和常见压缩 TAR；可创建 ZIP、TAR、TAR.GZ、TAR.BZ2。结果可通过分享导出。" };
+    private readonly Label status = new() { Text = "支持 ENC、MP4、7Z 自解压 EXE 等格式。处理完成后可通过分享导出。" };
 
     public MainPage()
     {
         Title = "wushiZIP";
         BackgroundColor = Color.FromArgb("#F5F6FA");
-        formatPicker.Items.Add("ZIP");
-        formatPicker.Items.Add("TAR");
-        formatPicker.Items.Add("TAR.GZ");
-        formatPicker.Items.Add("TAR.BZ2");
+        foreach (var kind in Formats) formatPicker.Items.Add(kind switch
+        {
+            ArchiveKind.SevenZip => "7Z · LZMA",
+            ArchiveKind.Sfx => "Windows 自解压 EXE · 7Z",
+            ArchiveKind.Enc => "ENC · Paranoia / SSE",
+            ArchiveKind.Mp4 => "Steganographier · MP4",
+            ArchiveKind.Mp4ZArchiver => "Steganographier · MP4 ZArchiver",
+            ArchiveKind.Apate => "Apate · MP4",
+            _ => ArchiveService.Extension(kind)[1..].ToUpperInvariant()
+        });
+        foreach (string item in ArchiveService.EncAlgorithms) encAlgorithm.Items.Add(item);
+        encAlgorithm.SelectedIndex = 0;
+        var show = MakeButton("显示", "#313C70");
+        show.Clicked += (_, _) =>
+        {
+            createPassword.IsPassword = !createPassword.IsPassword;
+            show.Text = createPassword.IsPassword ? "显示" : "隐藏";
+        };
+        createPasswordRow.Add(createPassword, 0, 0);
+        createPasswordRow.Add(show, 1, 0);
+        coverButton.Clicked += async (_, _) => await ChooseCoverAsync();
+        packageSettings.Add(encVersion);
+        packageSettings.Add(encAlgorithm);
+        packageSettings.Add(createPasswordRow);
+        packageSettings.Add(coverButton);
+        packageSettings.Add(volume);
+        foreach (var level in new[] { "快速压缩", "标准压缩", "高压缩率" }) levelPicker.Items.Add(level);
+        levelPicker.SelectedIndex = 1;
+        formatPicker.SelectedIndexChanged += (_, _) => RefreshFormat();
         formatPicker.SelectedIndex = 0;
 
         var heading = new Label { Text = "wushiZIP", FontSize = 30, FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#202548") };
-        var subtitle = new Label { Text = "Apple 端预览版 · iOS / Mac Catalyst", FontSize = 14, TextColor = Color.FromArgb("#626985") };
+        var subtitle = new Label { Text = "iOS / macOS · 压缩、解压和归档工具", FontSize = 14, TextColor = Color.FromArgb("#626985") };
         var addButton = MakeButton("添加文件", "#5A66E8");
         var removeButton = MakeButton("清空列表", "#E8EAF3");
         removeButton.TextColor = Color.FromArgb("#303750");
         addButton.Clicked += async (_, _) => await AddFilesAsync();
-        removeButton.Clicked += (_, _) => { inputs.Clear(); RefreshFileList(); SetStatus("文件列表已清空。"); };
+        removeButton.Clicked += (_, _) =>
+        {
+            if (activeOperation is not null) return;
+            foreach (var file in imports) file.Dispose();
+            imports.Clear();
+            filePasswords.Clear();
+            RefreshFileList();
+            SetStatus("文件列表已清空。");
+        };
 
         var actionRow = new HorizontalStackLayout { Spacing = 10, Children = { addButton, removeButton } };
         var extractButton = MakeButton("解压所选文件", "#313C70");
         var compressButton = MakeButton("创建压缩包", "#5A66E8");
         var shareButton = MakeButton("分享最近结果", "#E8EAF3");
+        var toolsButton = MakeButton("浏览归档、校验、恢复与续解压", "#E8EAF3");
+        toolsButton.TextColor = Color.FromArgb("#303750");
+        toolsButton.Clicked += async (_, _) => await Navigation.PushAsync(new ArchiveToolsPage());
         var passwordVisibilityButton = new Button { Text = "显示", FontSize = 12, Padding = new Thickness(10, 6), BackgroundColor = Color.FromArgb("#E8EAF3"), TextColor = Color.FromArgb("#303750"), CornerRadius = 8, VerticalOptions = LayoutOptions.Center };
+        operationButtons.Add(passwordVisibilityButton);
         passwordVisibilityButton.Clicked += (_, _) =>
         {
             extractionPassword.IsPassword = !extractionPassword.IsPassword;
+            encPassword.IsPassword = extractionPassword.IsPassword;
             passwordVisibilityButton.Text = extractionPassword.IsPassword ? "显示" : "隐藏";
         };
         var passwordRow = new Grid { ColumnSpacing = 8, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
         passwordRow.Add(extractionPassword, 0); passwordRow.Add(passwordVisibilityButton, 1);
         shareButton.TextColor = Color.FromArgb("#303750");
-        operationButtons.AddRange(new[] { addButton, removeButton, compressButton, extractButton, shareButton });
+        operationButtons.AddRange(new[] { addButton, removeButton, compressButton, extractButton, shareButton, toolsButton });
         cancelButton.TextColor = Color.FromArgb("#303750");
         cancelButton.IsVisible = false;
         cancelButton.Clicked += (_, _) => activeOperation?.Cancel();
@@ -64,9 +117,9 @@ public sealed class MainPage : ContentPage
                 actionRow, fileList,
                 new BoxView { HeightRequest = 1, Color = Color.FromArgb("#E9EAF1") },
                 new Label { Text = "压缩设置", FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
-                formatPicker, outputName, compressButton,
-                new Label { Text = "解压密码（用于加密的 7Z / RAR）", FontSize = 13, TextColor = Color.FromArgb("#626985") },
-                passwordRow, extractButton, progress, cancelButton, status, shareButton
+                formatPicker, formatHint, levelPicker, packageSettings, outputName, compressButton,
+                new Label { Text = "解压设置 · 分卷请一次选齐，顺序不限", FontSize = 13, TextColor = Color.FromArgb("#626985") },
+                passwordRow, encPassword, extractButton, progress, cancelButton, status, shareButton, toolsButton
             }
         };
         Content = new ScrollView
@@ -88,50 +141,115 @@ public sealed class MainPage : ContentPage
 
     private async Task AddFilesAsync()
     {
+        if (activeOperation is not null) return;
+        var operation = BeginOperation();
         try
         {
             var picked = await FilePicker.Default.PickMultipleAsync(new PickOptions { PickerTitle = "选择压缩包或待压缩文件" });
             if (picked is null) return;
-            string inbox = Path.Combine(FileSystem.CacheDirectory, "inbox");
-            Directory.CreateDirectory(inbox);
             int added = 0;
             foreach (var file in picked)
             {
-                string safeName = Path.GetFileName(file.FileName);
-                string fileFolder = Path.Combine(inbox, Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(fileFolder);
-                string target = Path.Combine(fileFolder, safeName);
-                await using var source = await file.OpenReadAsync();
-                await using var destination = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true);
-                await source.CopyToAsync(destination);
-                inputs.Add(target);
+                imports.Add(await FileImport.CopyAsync(file, "inbox", operation.Token));
                 added++;
             }
-            RefreshFileList();
             SetStatus($"已添加 {added} 个文件。");
         }
+        catch (OperationCanceledException) { SetStatus("已停止导入，已添加的文件仍可使用。"); }
         catch (Exception error) { SetStatus("添加文件失败：" + error.Message); }
+        finally { EndOperation(operation); RefreshFileList(); }
+    }
+
+    private async Task ChooseCoverAsync()
+    {
+        if (activeOperation != null) return;
+        var operation = BeginOperation();
+        try
+        {
+            if (cover != null)
+            {
+                var choice = await DisplayActionSheetAsync("视频封面", "取消", null, "更换封面", "恢复默认");
+                if (choice == "恢复默认")
+                {
+                    cover.Dispose();
+                    cover = null;
+                    coverButton.Text = "选择 MP4 封面（可选）";
+                    return;
+                }
+                if (choice != "更换封面") return;
+            }
+            var file = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择 MP4 封面视频" });
+            if (file == null) return;
+            if (!file.FileName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) throw new IOException("请选择 MP4 视频。");
+            var replacement = await FileImport.CopyAsync(file, "covers", operation.Token);
+            cover?.Dispose();
+            cover = replacement;
+            coverButton.Text = "封面：" + file.FileName + " · 更换或重置";
+        }
+        catch (OperationCanceledException) { SetStatus("已取消选择封面。"); }
+        catch (Exception error) { SetStatus("导入封面失败：" + error.Message); }
+        finally { EndOperation(operation); }
+    }
+
+    private void RefreshFormat()
+    {
+        var kind = Format;
+        levelPicker.IsVisible = kind is not (ArchiveKind.Tar or ArchiveKind.TarBzip2 or ArchiveKind.Bzip2);
+        bool video = ArchiveService.IsVideo(kind);
+        bool enc = kind == ArchiveKind.Enc;
+        encVersion.IsVisible = encAlgorithm.IsVisible = enc;
+        createPasswordRow.IsVisible = ArchiveService.CanEncrypt(kind);
+        createPassword.Placeholder = enc ? "ENC 加密密码（必填）" : "AES-256 密码（留空不加密）";
+        coverButton.IsVisible = video;
+        volume.IsVisible = kind != ArchiveKind.Sfx;
+        bool single = ArchiveService.IsSingleFile(kind);
+        formatHint.IsVisible = single || video || kind is ArchiveKind.Sfx or ArchiveKind.SevenZip;
+        formatHint.Text = video ? "密码用于加密内层 ZIP，视频封面仍可查看。" : kind == ArchiveKind.Sfx
+            ? "生成 Windows 自解压文件。此设备可直接解包。设置密码后同时加密文件名。"
+            : kind == ArchiveKind.SevenZip ? "设置密码后同时加密内容和文件名。"
+            : "此格式只能压缩一个文件。多个文件请选择 ZIP 或 TAR 系列。";
+        outputName.IsVisible = !single;
     }
 
     private void RefreshFileList()
     {
         fileList.Children.Clear();
-        foreach (string path in inputs.ToArray())
+        foreach (var file in imports)
         {
-            string captured = path;
-            var row = new Grid { ColumnSpacing = 8, VerticalOptions = LayoutOptions.Center, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+            string path = file.Path;
+            var row = new Grid { ColumnSpacing = 6, VerticalOptions = LayoutOptions.Center, ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto), new(GridLength.Auto) } };
             row.Add(new Label { Text = Path.GetFileName(path), TextColor = Color.FromArgb("#414761"), LineBreakMode = LineBreakMode.MiddleTruncation, VerticalOptions = LayoutOptions.Center }, 0);
             var remove = new Button { Text = "移除", FontSize = 12, Padding = new Thickness(8, 3), BackgroundColor = Color.FromArgb("#F0F1F7"), TextColor = Color.FromArgb("#424865"), CornerRadius = 8 };
-            remove.Clicked += (_, _) => { inputs.Remove(captured); RefreshFileList(); };
-            row.Add(remove, 1);
+            var key = new Button { Text = filePasswords.ContainsKey(file) ? "已设密码" : "单独密码", FontSize = 12, Padding = new Thickness(8, 3), BackgroundColor = Color.FromArgb("#E8EAF3"), TextColor = Color.FromArgb("#313C70"), CornerRadius = 8 };
+            key.Clicked += async (_, _) =>
+            {
+                if (activeOperation != null) return;
+                var editor = new FilePasswordPage(Path.GetFileName(path), filePasswords.GetValueOrDefault(file), value =>
+                {
+                    if (string.IsNullOrEmpty(value)) filePasswords.Remove(file);
+                    else filePasswords[file] = value;
+                    RefreshFileList();
+                });
+                await Navigation.PushAsync(editor);
+            };
+            remove.Clicked += (_, _) =>
+            {
+                if (activeOperation is not null) return;
+                imports.Remove(file);
+                filePasswords.Remove(file);
+                file.Dispose();
+                RefreshFileList();
+            };
+            row.Add(key, 1);
+            row.Add(remove, 2);
             fileList.Children.Add(row);
         }
-        if (inputs.Count == 0) fileList.Children.Add(new Label { Text = "还没有添加文件。", TextColor = Color.FromArgb("#8A8FA2") });
+        if (imports.Count == 0) fileList.Children.Add(new Label { Text = "还没有添加文件。", TextColor = Color.FromArgb("#8A8FA2") });
     }
 
     private async Task ExtractAsync()
     {
-        if (inputs.Count == 0) { SetStatus("请先添加支持的压缩文件。"); return; }
+        if (imports.Count == 0) { SetStatus("请先添加支持的压缩文件。"); return; }
         CancellationTokenSource operation = BeginOperation();
         string? extractionRoot = null;
         try
@@ -140,57 +258,119 @@ public sealed class MainPage : ContentPage
             extractionRoot = Path.Combine(FileSystem.AppDataDirectory, "Extracted",
                 DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(extractionRoot);
-            for (int i = 0; i < inputs.Count; i++)
+            var failures = new List<string>();
+            var groups = ArchiveService.GroupInputs(imports.Select(item => item.Path));
+            var overrides = filePasswords.ToDictionary(item => item.Key.Path, item => item.Value);
+            for (int i = 0; i < groups.Count; i++)
             {
-                string source = inputs[i];
-                string target = Path.Combine(extractionRoot, Path.GetFileNameWithoutExtension(source) + "-" + (i + 1));
-                var reporter = new Progress<ArchiveProgress>(value => { progress.Progress = value.Percent / 100.0; SetStatus(value.Message); });
-                results.AddRange(await ArchiveService.ExtractAsync(source, target, reporter,
-                    cancellationToken: operation.Token, password: extractionPassword.Text));
+                var group = groups[i];
+                string target = Path.Combine(extractionRoot, Path.GetFileNameWithoutExtension(group.Name) + "-" + (i + 1));
+                var reporter = new Progress<ArchiveProgress>(value => { if (activeOperation != operation || operation.IsCancellationRequested) return; progress.Progress = value.Percent / 100.0; SetStatus(value.Message); });
+                try
+                {
+                    string? password = group.ResolvePassword(overrides, encPassword.Text, extractionPassword.Text);
+                    SetStatus("正在处理：" + group.Name);
+                    results.AddRange(await Task.Run(() => ArchiveService.ExtractGroupAsync(group, target, reporter,
+                        operation.Token, password), operation.Token));
+                }
+                catch (OperationCanceledException)
+                {
+                    try { if (Directory.Exists(target)) Directory.Delete(target, recursive: true); } catch { }
+                    throw;
+                }
+                catch (Exception error)
+                {
+                    try { if (Directory.Exists(target)) Directory.Delete(target, recursive: true); } catch { }
+                    failures.Add(group.Name + "：" + error.Message);
+                }
             }
-            if (results.Count == 0) SetStatus("解压完成，压缩包里没有可分享的普通文件。");
+            if (failures.Count > 0) SetStatus($"处理完成：成功输出 {results.Count} 个文件，失败 {failures.Count} 个。{string.Join("；", failures)}");
+            else if (results.Count == 0) SetStatus("解压完成，压缩包里没有可分享的普通文件。");
             else SetStatus($"解压完成：{results.Count} 个文件。点“分享最近结果”保存或打开。");
         }
         catch (OperationCanceledException)
         {
-            if (extractionRoot is not null) try { if (Directory.Exists(extractionRoot)) Directory.Delete(extractionRoot, recursive: true); } catch { }
-            results.Clear();
-            SetStatus("解压已取消，临时结果已清理。");
+            SetStatus($"解压已取消；已完成的 {results.Count} 个文件仍可分享。");
         }
         catch (Exception error)
         {
-            if (extractionRoot is not null) try { if (Directory.Exists(extractionRoot)) Directory.Delete(extractionRoot, recursive: true); } catch { }
-            results.Clear();
             string detail = !string.IsNullOrEmpty(extractionPassword.Text)
                 || error is System.Security.Cryptography.CryptographicException
                 ? "（密码错误、缺失或压缩包损坏）" : string.Empty;
-            SetStatus("解压失败" + detail + "：" + error.Message);
+            SetStatus("解压失败" + detail + "；已完成的文件仍保留：" + error.Message);
         }
-        finally { EndOperation(operation); }
+        finally
+        {
+            if (results.Count == 0 && extractionRoot != null) TryRemoveEmpty(extractionRoot);
+            EndOperation(operation);
+        }
+    }
+
+    private static void TryRemoveEmpty(string folder)
+    {
+        try { Directory.Delete(folder); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private async Task CompressAsync()
     {
-        if (inputs.Count == 0) { SetStatus("请先添加待压缩文件。"); return; }
+        if (imports.Count == 0) { SetStatus("请先添加待压缩文件。"); return; }
         CancellationTokenSource operation = BeginOperation();
+        string? folder = null;
+        ImportedFile? defaultCover = null;
         try
         {
             progress.Progress = 0;
-            ArchiveKind kind = formatPicker.SelectedIndex switch { 1 => ArchiveKind.Tar, 2 => ArchiveKind.TarGzip, 3 => ArchiveKind.TarBzip2, _ => ArchiveKind.Zip };
+            ArchiveKind kind = Format;
+            var level = levelPicker.SelectedIndex switch
+            {
+                0 => System.IO.Compression.CompressionLevel.Fastest,
+                2 => System.IO.Compression.CompressionLevel.SmallestSize,
+                _ => System.IO.Compression.CompressionLevel.Optimal
+            };
             string ext = ArchiveService.Extension(kind);
             string name = string.IsNullOrWhiteSpace(outputName.Text) ? "wushiZIP-archive" : Path.GetFileName(outputName.Text.Trim());
             if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) name = name[..^ext.Length];
-            string folder = Path.Combine(FileSystem.AppDataDirectory, "Archives");
+            if (ArchiveService.IsSingleFile(kind))
+            {
+                if (imports.Count != 1) throw new IOException(formatHint.Text);
+                name = Path.GetFileName(imports[0].Path);
+            }
+            if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.Contains(':') || name.Contains('\\'))
+                throw new IOException("请输入有效的压缩包名称。");
+            long size = kind == ArchiveKind.Sfx ? 0 : ArchiveParts.ParseSize(volume.Text ?? "");
+            string key = ArchiveService.CanEncrypt(kind) ? createPassword.Text ?? "" : "";
+            int version = encVersion.SelectedIndex == 1 ? 3 : 4;
+            int algorithm = encAlgorithm.SelectedIndex;
+            string? video = ArchiveService.IsVideo(kind) ? cover?.Path : null;
+            if (video == null && kind is ArchiveKind.Mp4 or ArchiveKind.Mp4ZArchiver)
+            {
+                await using var asset = await FileSystem.OpenAppPackageFileAsync("cover.mp4");
+                defaultCover = await ImportedFile.CopyAsync(asset, "cover.mp4", FileSystem.CacheDirectory, operation.Token);
+                video = defaultCover.Path;
+            }
+            await using var stub = kind == ArchiveKind.Sfx ? await FileSystem.OpenAppPackageFileAsync("7z.sfx") : null;
+            var options = new PackageOptions(kind, level, key, size, version, algorithm, video, stub);
+            folder = Path.Combine(FileSystem.AppDataDirectory, "Archives", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
-            string output = Path.Combine(folder, name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ext);
-            var reporter = new Progress<ArchiveProgress>(value => { progress.Progress = value.Percent / 100.0; SetStatus(value.Message); });
-            string result = await ArchiveService.CreateAsync(inputs, output, kind, reporter, operation.Token);
-            results.Clear(); results.Add(result);
-            SetStatus("压缩完成：" + Path.GetFileName(result));
+            string output = Path.Combine(folder, name + ext);
+            var reporter = new Progress<ArchiveProgress>(value => { if (activeOperation != operation || operation.IsCancellationRequested) return; progress.Progress = value.Percent / 100.0; SetStatus(value.Message); });
+            string[] inputs = imports.Select(item => item.Path).ToArray();
+            SetStatus("正在创建：" + Path.GetFileName(output));
+            var created = await Task.Run(() => ArchiveService.CreatePackageAsync(inputs, output, options, reporter, operation.Token), operation.Token);
+            results.Clear(); results.AddRange(created);
+            progress.Progress = 1;
+            SetStatus(size > 0 ? $"已创建 {created.Count} 个分卷，点“分享最近结果”一并保存。" : "压缩完成：" + Path.GetFileName(created[0]));
         }
         catch (OperationCanceledException) { SetStatus("压缩已取消。"); }
         catch (Exception error) { SetStatus("压缩失败：" + error.Message); }
-        finally { EndOperation(operation); }
+        finally
+        {
+            defaultCover?.Dispose();
+            if (folder != null) TryRemoveEmpty(folder);
+            EndOperation(operation);
+        }
     }
 
     private CancellationTokenSource BeginOperation()
@@ -199,9 +379,13 @@ public sealed class MainPage : ContentPage
         activeOperation = operation;
         foreach (Button button in operationButtons) button.IsEnabled = false;
         formatPicker.IsEnabled = false;
+        levelPicker.IsEnabled = false;
         outputName.IsEnabled = false;
         extractionPassword.IsEnabled = false;
+        encPassword.IsEnabled = packageSettings.IsEnabled = false;
+        fileList.IsEnabled = false;
         cancelButton.IsVisible = true;
+        cancelButton.Text = "取消任务";
         cancelButton.IsEnabled = true;
         return operation;
     }
@@ -211,8 +395,11 @@ public sealed class MainPage : ContentPage
         if (ReferenceEquals(activeOperation, operation)) activeOperation = null;
         foreach (Button button in operationButtons) button.IsEnabled = true;
         formatPicker.IsEnabled = true;
+        levelPicker.IsEnabled = true;
         outputName.IsEnabled = true;
         extractionPassword.IsEnabled = true;
+        encPassword.IsEnabled = packageSettings.IsEnabled = true;
+        fileList.IsEnabled = true;
         cancelButton.IsVisible = false;
         operation.Dispose();
     }

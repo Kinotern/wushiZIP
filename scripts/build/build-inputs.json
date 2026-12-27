@@ -33,6 +33,7 @@
       "source": "安卓/android/project/assets/media/7z.sfx",
       "sha256": "711c41754b12e60d8e9dcf403c3d747173a07493abafffe97e60d99dc598fbba",
       "profiles": [
+        "apple",
         "android"
       ]
     },

@@ -1,0 +1,151 @@
+using System.IO.Compression;
+
+namespace WushiZip.Core;
+
+// Only owns the private copy, never the document selected in Files or Finder.
+public sealed class ImportedFile : IDisposable
+{
+    private readonly string folder;
+    public string Path { get; }
+
+    private ImportedFile(string area, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name != System.IO.Path.GetFileName(name) || name.Contains('\\') || name.Contains(':'))
+            throw new IOException("文件名称无效。");
+        folder = System.IO.Path.Combine(area, Guid.NewGuid().ToString("N"));
+        Path = System.IO.Path.Combine(folder, name);
+    }
+
+    public static async Task<ImportedFile> CopyAsync(Stream source, string name, string area, CancellationToken token)
+        => await CreateAsync(name, area, output => source.CopyToAsync(output, token), token);
+
+    // A picker may return files from different providers. Stream each part directly into one private copy.
+    public static Task<ImportedFile> CopyGroupAsync(IEnumerable<string> names, Func<string, Task<Stream>> open,
+        string area, CancellationToken token)
+    {
+        var groups = ArchiveService.GroupInputs(names);
+        if (groups.Count != 1) throw new IOException("每次只能浏览一个归档，请选择单个文件或同一组分卷。");
+        var group = groups[0];
+        if (group.Error != null) throw new IOException(group.Error);
+        return CreateAsync(group.Name, area, async output =>
+        {
+            foreach (string part in group.Paths)
+            {
+                token.ThrowIfCancellationRequested();
+                await using var input = await open(part);
+                await input.CopyToAsync(output, token);
+            }
+        }, token);
+    }
+
+    private static async Task<ImportedFile> CreateAsync(string name, string area, Func<Stream, Task> write, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var copy = new ImportedFile(area, name);
+        try
+        {
+            Directory.CreateDirectory(copy.folder);
+            await using var destination = new FileStream(copy.Path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 131072, true);
+            await write(destination);
+            token.ThrowIfCancellationRequested();
+            return copy;
+        }
+        catch { copy.Dispose(); throw; }
+    }
+
+    // The original picker stream is never opened for writing. This consumes only our private cache.
+    public async Task<IReadOnlyList<string>> ExtractAndReleaseAsync(string parent, IProgress<ArchiveProgress>? progress, CancellationToken token)
+    {
+        string output = System.IO.Path.Combine(parent, "released-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            using var copy = File.Open(Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var archive = new ZipArchive(copy, ZipArchiveMode.Read, leaveOpen: true);
+            var plan = ZipJobs.MakePlan(archive, token);
+            var offsets = LocalOffsets(copy, archive, token);
+            var ordered = plan.OrderByDescending(item => offsets[item.Entry]).ToArray();
+            var files = new List<string>();
+            long size = copy.Length, written = 0;
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (entry, name, directory) = ordered[i];
+                string path = System.IO.Path.Combine(output, name);
+                if (directory) Directory.CreateDirectory(path);
+                else
+                {
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                    await using var input = entry.Open();
+                    await using var target = File.Open(path, FileMode.CreateNew, FileAccess.Write);
+                    written += await ArchiveService.CopyBoundedAsync(input, target, entry.Length, written, token, entry.Crc32);
+                    files.Add(path);
+                }
+                token.ThrowIfCancellationRequested();
+                copy.SetLength(offsets[entry]);
+                progress?.Report(new($"已释放浏览缓存 {(size - copy.Length) / 1048576.0:F1} MiB", (i + 1) * 100 / ordered.Length));
+            }
+            token.ThrowIfCancellationRequested();
+            return files;
+        }
+        catch
+        {
+            if (Directory.Exists(output)) Directory.Delete(output, recursive: true);
+            throw;
+        }
+        finally { Dispose(); }
+    }
+
+    // Read the classic ZIP central directory before releasing any bytes. Its order need not
+    // match the on-disk order of local records. Reject split archives and ZIP64 here.
+    private static Dictionary<ZipArchiveEntry, long> LocalOffsets(FileStream file, ZipArchive archive, CancellationToken token)
+    {
+        static IOException Unsupported() => new("此 ZIP 布局不支持逐步释放缓存，请使用普通解压。");
+        using var reader = new BinaryReader(file, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (file.Length < 22 || file.Length >= uint.MaxValue) throw Unsupported();
+        long end = file.Length - 22 - System.Text.Encoding.UTF8.GetByteCount(archive.Comment);
+        if (end < 0) throw Unsupported();
+        file.Position = end;
+        if (reader.ReadUInt32() != 0x06054b50 || reader.ReadUInt32() != 0 ||
+            reader.ReadUInt16() != archive.Entries.Count || reader.ReadUInt16() != archive.Entries.Count) throw Unsupported();
+        long length = reader.ReadUInt32();
+        long directory = reader.ReadUInt32();
+        if (directory + length != end || end + 22 + reader.ReadUInt16() != file.Length) throw Unsupported();
+        file.Position = directory;
+        var offsets = new Dictionary<ZipArchiveEntry, long>();
+        foreach (var entry in archive.Entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (reader.ReadUInt32() != 0x02014b50) throw Unsupported();
+            file.Position += 12;
+            if (reader.ReadUInt32() != entry.Crc32 || reader.ReadUInt32() != entry.CompressedLength || reader.ReadUInt32() != entry.Length) throw Unsupported();
+            int extra = reader.ReadUInt16() + reader.ReadUInt16() + reader.ReadUInt16();
+            if (reader.ReadUInt16() != 0) throw Unsupported();
+            file.Position += 6;
+            long offset = reader.ReadUInt32();
+            if (offset + 30 + entry.CompressedLength > directory) throw Unsupported();
+            offsets.Add(entry, offset);
+            file.Position += extra;
+        }
+        if (file.Position != end) throw Unsupported();
+        long boundary = directory;
+        foreach (var (entry, offset) in offsets.OrderByDescending(pair => pair.Value))
+        {
+            token.ThrowIfCancellationRequested();
+            file.Position = offset;
+            if (reader.ReadUInt32() != 0x04034b50) throw Unsupported();
+            file.Position += 22;
+            int metadata = reader.ReadUInt16() + reader.ReadUInt16();
+            if (file.Position + metadata + entry.CompressedLength > boundary) throw Unsupported();
+            boundary = offset;
+        }
+        return offsets;
+    }
+
+    public void Dispose()
+    {
+        try { File.Delete(Path); Directory.Delete(folder); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}

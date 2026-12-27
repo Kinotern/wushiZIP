@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Text;
 
 namespace WushiZip;
@@ -107,7 +106,7 @@ public sealed class CompressionEngine
                 string zip=Path.Combine(work,"payload.zip");await Pack("zip",zip,staged,"@"+list,true);
                 Log("正在写入媒体容器…");
                 string cover=string.IsNullOrWhiteSpace(options.Cover)?Path.Combine(tools,"media",options.Format.Id=="mkv"?"cover.mkv":"cover.mp4"):options.Cover;
-                if(options.Format.Id=="apate")await WrapMp4(zip,result,options.Cover);else if(options.Format.Id=="mkv")await MediaContainers.MkvAsync(zip,result,cover,tools,cancellation);else await MediaContainers.Mp4Async(zip,result,cover,options.Format.Id=="mp4zarchive",cancellation);
+                if(options.Format.Id=="apate")await MediaContainers.WrapApateAsync(zip,result,options.Cover,cancellation);else if(options.Format.Id=="mkv")await MediaContainers.MkvAsync(zip,result,cover,tools,cancellation);else await MediaContainers.Mp4Async(zip,result,cover,options.Format.Id=="mp4zarchive",cancellation);
             }else if(options.Format.Stream){
                 string tar=Path.Combine(work,"payload.tar");await Pack("tar",tar,staged,"@"+list);await Pack(options.Format.NativeType!,result,work,"payload.tar");
             }else await Pack(options.Format.NativeType!,result,staged,"@"+list,options.Format.Password);
@@ -117,21 +116,5 @@ public sealed class CompressionEngine
         }catch(OperationCanceledException){return new(false,null,"已取消",true);}
         catch(Exception error){return new(false,null,error.Message);}
         finally{if(work!=null&&Directory.Exists(work))try{Directory.Delete(work,true);}catch(IOException){Log("临时目录未能清理："+work);}}
-    }
-    private async Task WrapMp4(string payload,string target,string? cover)
-    {
-        byte[] simple={0,0,0,32,102,116,121,112,105,115,111,109,0,0,2,0,105,115,111,109,105,115,111,50,97,118,99,49,109,112,52,49};
-        int mask=simple.Length;
-        await using var output=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None,1024*1024,true);
-        if(!string.IsNullOrWhiteSpace(cover)){
-            await using var video=File.OpenRead(cover);if(video.Length<8||video.Length>int.MaxValue/7)throw new IOException("MP4 封面文件大小无效。");
-            byte[] header=new byte[8];await video.ReadExactlyAsync(header,cancellation);if(!header.AsSpan(4).SequenceEqual("ftyp"u8))throw new IOException("请选择有效的 MP4 封面。");
-            mask=(int)video.Length;video.Position=0;await video.CopyToAsync(output,1024*1024,cancellation);
-        }else await output.WriteAsync(simple,cancellation);
-        await using var source=File.OpenRead(payload);long saved=Math.Min(mask,source.Length);
-        source.Position=saved;await source.CopyToAsync(output,1024*1024,cancellation);
-        byte[] buffer=new byte[1024*1024];long remaining=saved;
-        while(remaining>0){cancellation.ThrowIfCancellationRequested();int size=(int)Math.Min(buffer.Length,remaining);source.Position=remaining-size;await source.ReadExactlyAsync(buffer.AsMemory(0,size),cancellation);buffer.AsSpan(0,size).Reverse();await output.WriteAsync(buffer.AsMemory(0,size),cancellation);remaining-=size;}
-        byte[] trailer=new byte[4];BinaryPrimitives.WriteInt32LittleEndian(trailer,mask);await output.WriteAsync(trailer,cancellation);
     }
 }

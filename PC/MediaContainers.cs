@@ -46,6 +46,32 @@ public static class MediaContainers
     private static void SetSize(byte[] atom,int header){if(header==16){BinaryPrimitives.WriteUInt32BigEndian(atom,1);BinaryPrimitives.WriteUInt64BigEndian(atom.AsSpan(8),(ulong)atom.Length);}else BinaryPrimitives.WriteUInt32BigEndian(atom,(uint)atom.Length);}
     private static async Task Copy(Stream source,Stream target,long length,CancellationToken stop)
     {byte[] buffer=new byte[1024*1024];while(length>0){stop.ThrowIfCancellationRequested();int count=(int)Math.Min(buffer.Length,length);await source.ReadExactlyAsync(buffer.AsMemory(0,count),stop);await target.WriteAsync(buffer.AsMemory(0,count),stop);length-=count;}}
+    public static async Task ReadMp4ZipAsync(string source, string zip, CancellationToken stop)
+    {
+        await using var video = File.OpenRead(source);
+        var atoms = Inspect(video);
+        byte[] magic = new byte[4];
+        foreach (var atom in atoms.AsEnumerable().Reverse())
+        {
+            stop.ThrowIfCancellationRequested();
+            if (atom.Type != "free") continue;
+            foreach (int padding in new[] { 0, 128 })
+            {
+                long length = atom.Size - atom.Header - padding;
+                if (length < 22) continue;
+                long start = atom.Offset + atom.Header + padding;
+                video.Position = start;
+                await video.ReadExactlyAsync(magic, stop);
+                if (!magic.AsSpan().SequenceEqual("PK\x03\x04"u8) && !magic.AsSpan().SequenceEqual("PK\x05\x06"u8)) continue;
+                video.Position = start;
+                await using var output = File.Open(zip, FileMode.CreateNew, FileAccess.Write);
+                await Copy(video, output, length, stop);
+                return;
+            }
+        }
+        throw new IOException("视频中未找到支持的 MP4 归档。");
+    }
+
     public static async Task Mp4Async(string zip,string output,string cover,bool zarchiver,CancellationToken stop)
     {
         await using var video=File.OpenRead(cover);var atoms=Inspect(video);await using var payload=File.OpenRead(zip);int padding=zarchiver?0:128;byte[] free=FreeHeader(checked(payload.Length+padding));
@@ -60,9 +86,27 @@ public static class MediaContainers
         }if(!stable)throw new IOException("MP4 偏移表无法稳定转换。");
         foreach(var atom in atoms){stop.ThrowIfCancellationRequested();if(rewritten.TryGetValue(atom.Offset,out var data))await target.WriteAsync(data,stop);else{video.Position=atom.Offset;await Copy(video,target,atom.Size,stop);}if(atom==atoms[0])await Insert();}
     }
+    public static async Task WrapApateAsync(string payload,string target,string? cover,CancellationToken cancellation)
+    {
+        byte[] simple={0,0,0,32,102,116,121,112,105,115,111,109,0,0,2,0,105,115,111,109,105,115,111,50,97,118,99,49,109,112,52,49};
+        int mask=simple.Length;
+        await using var output=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None,1024*1024,true);
+        if(!string.IsNullOrWhiteSpace(cover)){
+            await using var video=File.OpenRead(cover);if(video.Length<8||video.Length>int.MaxValue/7)throw new IOException("MP4 封面文件大小无效。");
+            byte[] header=new byte[8];await video.ReadExactlyAsync(header,cancellation);if(!header.AsSpan(4).SequenceEqual("ftyp"u8))throw new IOException("请选择有效的 MP4 封面。");
+            mask=(int)video.Length;video.Position=0;await video.CopyToAsync(output,1024*1024,cancellation);
+        }else await output.WriteAsync(simple,cancellation);
+        await using var source=File.OpenRead(payload);long saved=Math.Min(mask,source.Length);
+        source.Position=saved;await source.CopyToAsync(output,1024*1024,cancellation);
+        byte[] buffer=new byte[1024*1024];long remaining=saved;
+        while(remaining>0){cancellation.ThrowIfCancellationRequested();int size=(int)Math.Min(buffer.Length,remaining);source.Position=remaining-size;await source.ReadExactlyAsync(buffer.AsMemory(0,size),cancellation);buffer.AsSpan(0,size).Reverse();await output.WriteAsync(buffer.AsMemory(0,size),cancellation);remaining-=size;}
+        byte[] trailer=new byte[4];BinaryPrimitives.WriteInt32LittleEndian(trailer,mask);await output.WriteAsync(trailer,cancellation);
+    }
+#if !APPLE_ARCHIVES
     public static async Task MkvAsync(string payload,string output,string cover,string tools,CancellationToken stop)
     {
         string name=Path.GetFileName(payload);var result=await ProcessRunner.RunAsync(Path.Combine(tools,"mkv","mkvmerge.exe"),new[]{"-o",output,"--attachment-name",name,"--attachment-mime-type","application/octet-stream","--attach-file",payload,cover},Path.GetDirectoryName(output)!,stop);
         if(result.Code>1||!File.Exists(output))throw new IOException("MKV 附件封装失败："+result.Error);
     }
+#endif
 }
