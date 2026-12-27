@@ -11,6 +11,23 @@ public sealed partial class MainPage : ContentPage
     private readonly VerticalStackLayout fileList = new() { Spacing = 8 };
     private readonly Picker formatPicker = new() { Title = "压缩格式" };
     private readonly Picker levelPicker = new() { Title = "压缩级别" };
+    private readonly Picker sevenMethod = new() { Title = "7Z 编码" };
+    private SevenMethod[] methods = Enum.GetValues<SevenMethod>();
+    private bool showingSfx, changingMethods;
+    private SevenMethod CurrentMethod => methods[Math.Max(0, sevenMethod.SelectedIndex)];
+    private readonly Picker zipMethod = new() { Title = "ZIP 编码" };
+    private readonly ZipEncodingPicker createEncoding = new();
+    private readonly ZipEncodingPicker extractEncoding = new() { IsVisible = false };
+    private readonly Picker lpaqLevel = new() { Title = "LPAQ1 内存级别" };
+    private readonly Picker solid = new() { Title = "固实数据大小" };
+    private readonly Picker filter = new() { Title = "预处理" };
+    private readonly Picker encryption = new() { Title = "7Z 加密算法" };
+    private readonly Picker protectNames = new() { Items = { "加密内容和文件名", "仅加密内容" }, SelectedIndex = 0 };
+    private readonly Entry threads = new() { Placeholder = "线程数 1–64，留空自动", Keyboard = Keyboard.Numeric };
+    private readonly Entry dictionary = new() { Keyboard = Keyboard.Numeric };
+    private readonly Entry quality = new() { Keyboard = Keyboard.Numeric };
+    private readonly Button advanced = MakeButton("展开 7Z 高级设置", "#313C70");
+    private readonly VerticalStackLayout sevenOptions = new() { Spacing = 8, IsVisible = false };
     private readonly Label formatHint = new() { FontSize = 13, TextColor = Color.FromArgb("#626985") };
     private static readonly ArchiveKind[] Formats = Enum.GetValues<ArchiveKind>();
     private ArchiveKind Format => Formats[Math.Max(0, formatPicker.SelectedIndex)];
@@ -37,12 +54,13 @@ public sealed partial class MainPage : ContentPage
         BackgroundColor = Color.FromArgb("#F5F6FA");
         foreach (var kind in Formats) formatPicker.Items.Add(kind switch
         {
-            ArchiveKind.SevenZip => "7Z · LZMA",
+            ArchiveKind.SevenZip => "7Z",
             ArchiveKind.Sfx => "Windows 自解压 EXE · 7Z",
             ArchiveKind.Enc => "ENC · Paranoia / SSE",
             ArchiveKind.Mp4 => "Steganographier · MP4",
             ArchiveKind.Mp4ZArchiver => "Steganographier · MP4 ZArchiver",
             ArchiveKind.Apate => "Apate · MP4",
+            ArchiveKind.Mkv => "Steganographier · MKV 附件",
             _ => ArchiveService.Extension(kind)[1..].ToUpperInvariant()
         });
         foreach (string item in ArchiveService.EncAlgorithms) encAlgorithm.Items.Add(item);
@@ -56,9 +74,43 @@ public sealed partial class MainPage : ContentPage
         createPasswordRow.Add(createPassword, 0, 0);
         createPasswordRow.Add(show, 1, 0);
         coverButton.Clicked += async (_, _) => await ChooseCoverAsync();
+        foreach (string method in Enum.GetNames<SevenMethod>()) sevenMethod.Items.Add(method == "Copy" ? "Copy · 仅存储" : method);
+        sevenMethod.SelectedIndex = 0;
+        sevenMethod.SelectedIndexChanged += (_, _) => { if (!changingMethods) { quality.Text = dictionary.Text = ""; RefreshFormat(); } };
+        foreach (string value in CompressionRules.SolidChoices) solid.Items.Add("固实大小 · " + (value == "Auto" ? "自动" : value));
+        foreach (string value in ArchiveService.SevenEncryption) encryption.Items.Add("加密 · " + value);
+        foreach (string value in CompressionRules.Filters)
+            filter.Items.Add("预处理 · " + (value switch { "Auto" => "自动", "off" => "关闭", _ => value }));
+        filter.SelectedIndex = solid.SelectedIndex = encryption.SelectedIndex = 0;
+        advanced.Clicked += (_, _) =>
+        {
+            sevenOptions.IsVisible = !sevenOptions.IsVisible;
+            advanced.Text = sevenOptions.IsVisible ? "收起 7Z 高级设置" : "展开 7Z 高级设置";
+        };
+        quality.TextChanged += (_, _) => RefreshFormat();
+        encryption.SelectedIndexChanged += (_, _) => RefreshFormat();
+        createPassword.TextChanged += (_, _) => RefreshFormat();
+        sevenOptions.Add(solid);
+        sevenOptions.Add(filter);
+        sevenOptions.Add(quality);
+        sevenOptions.Add(dictionary);
+        sevenOptions.Add(threads);
+        sevenOptions.Add(encryption);
+        sevenOptions.Add(protectNames);
+        packageSettings.Add(sevenMethod);
+        foreach (var method in Enum.GetNames<ZipMethod>()) zipMethod.Items.Add("ZIP 编码 · " + method);
+        zipMethod.SelectedIndex = 0;
+        zipMethod.SelectedIndexChanged += (_, _) => RefreshFormat();
+        packageSettings.Add(zipMethod);
+        for (int i = 0; i <= ArchiveService.LpaqLimit; i++) lpaqLevel.Items.Add($"内存级别 {i} · 约 {3 + (3 << i)} MiB");
+        lpaqLevel.SelectedIndex = Math.Min(1, lpaqLevel.Items.Count - 1);
+        packageSettings.Add(lpaqLevel);
+        packageSettings.Add(advanced);
+        packageSettings.Add(sevenOptions);
         packageSettings.Add(encVersion);
         packageSettings.Add(encAlgorithm);
         packageSettings.Add(createPasswordRow);
+        packageSettings.Add(createEncoding);
         packageSettings.Add(coverButton);
         packageSettings.Add(volume);
         foreach (var level in new[] { "快速压缩", "标准压缩", "高压缩率" }) levelPicker.Items.Add(level);
@@ -119,7 +171,7 @@ public sealed partial class MainPage : ContentPage
                 new Label { Text = "压缩设置", FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
                 formatPicker, formatHint, levelPicker, packageSettings, outputName, compressButton,
                 new Label { Text = "解压设置 · 分卷请一次选齐，顺序不限", FontSize = 13, TextColor = Color.FromArgb("#626985") },
-                passwordRow, encPassword, extractButton, progress, cancelButton, status, shareButton, toolsButton
+                passwordRow, encPassword, extractEncoding, extractButton, progress, cancelButton, status, shareButton, toolsButton
             }
         };
         Content = new ScrollView
@@ -173,14 +225,15 @@ public sealed partial class MainPage : ContentPage
                 {
                     cover.Dispose();
                     cover = null;
-                    coverButton.Text = "选择 MP4 封面（可选）";
+                    RefreshFormat();
                     return;
                 }
                 if (choice != "更换封面") return;
             }
-            var file = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择 MP4 封面视频" });
+            string type = Format == ArchiveKind.Mkv ? "MKV" : "MP4";
+            var file = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = $"选择 {type} 封面视频" });
             if (file == null) return;
-            if (!file.FileName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) throw new IOException("请选择 MP4 视频。");
+            if (!file.FileName.EndsWith("." + type, StringComparison.OrdinalIgnoreCase)) throw new IOException($"请选择 {type} 视频。");
             var replacement = await FileImport.CopyAsync(file, "covers", operation.Token);
             cover?.Dispose();
             cover = replacement;
@@ -193,26 +246,75 @@ public sealed partial class MainPage : ContentPage
 
     private void RefreshFormat()
     {
+        if (changingMethods) return;
         var kind = Format;
-        levelPicker.IsVisible = kind is not (ArchiveKind.Tar or ArchiveKind.TarBzip2 or ArchiveKind.Bzip2);
+        if (showingSfx != (kind == ArchiveKind.Sfx))
+        {
+            changingMethods = true;
+            var previous = CurrentMethod;
+            showingSfx = kind == ArchiveKind.Sfx;
+            methods = Enum.GetValues<SevenMethod>().Where(m => !showingSfx || CompressionRules.SfxMethod(m.ToString())).ToArray();
+            sevenMethod.Items.Clear();
+            foreach (var methodName in methods) sevenMethod.Items.Add(methodName == SevenMethod.Copy ? "Copy · 仅存储" : methodName.ToString());
+            sevenMethod.SelectedIndex = Math.Max(0, Array.IndexOf(methods, previous));
+            if (previous != CurrentMethod) quality.Text = dictionary.Text = "";
+            int oldFilter = filter.SelectedIndex;
+            filter.Items.Clear();
+            foreach (string value in CompressionRules.Filters.Where(f => !showingSfx || CompressionRules.SfxFilter(f)))
+                filter.Items.Add("预处理 · " + (value switch { "Auto" => "自动", "off" => "关闭", _ => value }));
+            filter.SelectedIndex = oldFilter >= 0 && oldFilter < filter.Items.Count ? oldFilter : 0;
+            changingMethods = false;
+        }
+        sevenMethod.IsVisible = kind is ArchiveKind.SevenZip or ArchiveKind.Sfx;
+        zipMethod.IsVisible = kind is ArchiveKind.Zip or ArchiveKind.ZipX or ArchiveKind.Enc || ArchiveService.IsVideo(kind);
+        advanced.IsVisible = sevenMethod.IsVisible;
+        if (!advanced.IsVisible)
+        {
+            sevenOptions.IsVisible = false;
+            advanced.Text = "展开 7Z 高级设置";
+        }
+        string method = CurrentMethod.ToString();
+        var range = CompressionRules.QualityRange(method);
+        quality.IsVisible = threads.IsVisible = range.Max != 0;
+        quality.Placeholder = $"编码质量 {range.Min}–{range.Max}，留空使用压缩级别";
+        int maximum = CompressionRules.DictionaryMaximum(method);
+        dictionary.IsVisible = maximum > 0;
+        dictionary.Placeholder = $"字典 1–{maximum} MiB，留空自动";
+        encryption.IsVisible = protectNames.IsVisible = !string.IsNullOrEmpty(createPassword.Text);
+        lpaqLevel.IsVisible = kind == ArchiveKind.TarLpaq1;
+        levelPicker.IsVisible = kind is not (ArchiveKind.Tar or ArchiveKind.TarBzip2 or ArchiveKind.Bzip2 or ArchiveKind.TarLpaq1)
+            && !(zipMethod.IsVisible && (ZipMethod)zipMethod.SelectedIndex == ZipMethod.Copy)
+            && !(sevenMethod.IsVisible && (range.Max == 0 || !string.IsNullOrWhiteSpace(quality.Text)));
         bool video = ArchiveService.IsVideo(kind);
         bool enc = kind == ArchiveKind.Enc;
         encVersion.IsVisible = encAlgorithm.IsVisible = enc;
         createPasswordRow.IsVisible = ArchiveService.CanEncrypt(kind);
-        createPassword.Placeholder = enc ? "ENC 加密密码（必填）" : "AES-256 密码（留空不加密）";
+        createEncoding.IsVisible = zipMethod.IsVisible && !enc && !string.IsNullOrEmpty(createPassword.Text);
+        createPassword.Placeholder = enc ? "ENC 加密密码（必填）" : sevenMethod.IsVisible ? "7Z 密码（留空不加密）" : "AES-256 密码（留空不加密）";
         coverButton.IsVisible = video;
+        if (video)
+        {
+            string type = kind == ArchiveKind.Mkv ? "MKV" : "MP4";
+            coverButton.Text = cover != null && cover.Path.EndsWith("." + type, StringComparison.OrdinalIgnoreCase)
+                ? "封面：" + Path.GetFileName(cover.Path) + " · 更换或重置" : $"选择 {type} 封面（可选）";
+        }
         volume.IsVisible = kind != ArchiveKind.Sfx;
         bool single = ArchiveService.IsSingleFile(kind);
-        formatHint.IsVisible = single || video || kind is ArchiveKind.Sfx or ArchiveKind.SevenZip;
-        formatHint.Text = video ? "密码用于加密内层 ZIP，视频封面仍可查看。" : kind == ArchiveKind.Sfx
-            ? "生成 Windows 自解压文件。此设备可直接解包。设置密码后同时加密文件名。"
-            : kind == ArchiveKind.SevenZip ? "设置密码后同时加密内容和文件名。"
+        formatHint.IsVisible = single || video || enc || kind is ArchiveKind.Sfx or ArchiveKind.SevenZip;
+        formatHint.Text = enc ? "ZIP 编码用于压缩内部文件，SSE 加密整个归档。兼容旧软件建议选 Deflate。"
+            : video ? "密码用于加密内层 ZIP，视频封面仍可查看。" : kind == ArchiveKind.Sfx
+            ? "生成 Windows 自解压文件。此设备可直接解包。"
+            : kind == ArchiveKind.SevenZip ? "填入密码后可在高级设置中选择加密算法和文件名保护。"
             : "此格式只能压缩一个文件。多个文件请选择 ZIP 或 TAR 系列。";
         outputName.IsVisible = !single;
+        if (sevenMethod.IsVisible && encryption.IsVisible && encryption.SelectedIndex > 0)
+            formatHint.Text = "扩展加密要求解压端支持同一种算法。要兼容旧版 7-Zip，请选 AES256。";
     }
 
     private void RefreshFileList()
     {
+        extractEncoding.IsVisible = ArchiveService.GroupInputs(imports.Select(item => item.Path))
+            .Any(group => Path.GetExtension(group.Name).ToLowerInvariant() is ".zip" or ".zipx" or ".mp4" or ".mkv");
         fileList.Children.Clear();
         foreach (var file in imports)
         {
@@ -260,6 +362,7 @@ public sealed partial class MainPage : ContentPage
             Directory.CreateDirectory(extractionRoot);
             var failures = new List<string>();
             var groups = ArchiveService.GroupInputs(imports.Select(item => item.Path));
+            int zipPage = extractEncoding.CodePage;
             var overrides = filePasswords.ToDictionary(item => item.Key.Path, item => item.Value);
             for (int i = 0; i < groups.Count; i++)
             {
@@ -271,7 +374,7 @@ public sealed partial class MainPage : ContentPage
                     string? password = group.ResolvePassword(overrides, encPassword.Text, extractionPassword.Text);
                     SetStatus("正在处理：" + group.Name);
                     results.AddRange(await Task.Run(() => ArchiveService.ExtractGroupAsync(group, target, reporter,
-                        operation.Token, password), operation.Token));
+                        operation.Token, password, zipPage), operation.Token));
                 }
                 catch (OperationCanceledException)
                 {
@@ -343,15 +446,40 @@ public sealed partial class MainPage : ContentPage
             string key = ArchiveService.CanEncrypt(kind) ? createPassword.Text ?? "" : "";
             int version = encVersion.SelectedIndex == 1 ? 3 : 4;
             int algorithm = encAlgorithm.SelectedIndex;
-            string? video = ArchiveService.IsVideo(kind) ? cover?.Path : null;
-            if (video == null && kind is ArchiveKind.Mp4 or ArchiveKind.Mp4ZArchiver)
+            string coverExt = kind == ArchiveKind.Mkv ? ".mkv" : ".mp4";
+            string? video = ArchiveService.IsVideo(kind) && cover?.Path.EndsWith(coverExt, StringComparison.OrdinalIgnoreCase) == true ? cover.Path : null;
+            if (video == null && kind is ArchiveKind.Mp4 or ArchiveKind.Mp4ZArchiver or ArchiveKind.Mkv)
             {
-                await using var asset = await FileSystem.OpenAppPackageFileAsync("cover.mp4");
-                defaultCover = await ImportedFile.CopyAsync(asset, "cover.mp4", FileSystem.CacheDirectory, operation.Token);
+                await using var asset = await FileSystem.OpenAppPackageFileAsync("cover" + coverExt);
+                defaultCover = await ImportedFile.CopyAsync(asset, "cover" + coverExt, FileSystem.CacheDirectory, operation.Token);
                 video = defaultCover.Path;
             }
             await using var stub = kind == ArchiveKind.Sfx ? await FileSystem.OpenAppPackageFileAsync("7z.sfx") : null;
-            var options = new PackageOptions(kind, level, key, size, version, algorithm, video, stub);
+            var options = new PackageOptions(kind, level, key, size, version, algorithm, video, stub, CurrentMethod);
+            if (zipMethod.IsVisible) options = options with { ZipCodec = (ZipMethod)zipMethod.SelectedIndex,
+                ZipPasswordCodePage = createEncoding.IsVisible ? createEncoding.CodePage : ZipPasswordEncoding.Default };
+            if (lpaqLevel.IsVisible) options = options with { LpaqLevel = lpaqLevel.SelectedIndex };
+            if (sevenMethod.IsVisible)
+            {
+                static int? Number(Entry field, int min, int max, string label)
+                {
+                    if (!field.IsVisible || string.IsNullOrWhiteSpace(field.Text)) return null;
+                    if (int.TryParse(field.Text, out int value) && value >= min && value <= max) return value;
+                    throw new IOException($"{label}范围为 {min}–{max}。");
+                }
+                string method = options.Method.ToString();
+                var range = CompressionRules.QualityRange(method);
+                options = options with
+                {
+                    Solid = CompressionRules.SolidChoices[solid.SelectedIndex],
+                    Filter = CompressionRules.Filters[filter.SelectedIndex],
+                    Threads = Number(threads, 1, 64, "线程数") ?? 0,
+                    Quality = Number(quality, range.Min, range.Max, "编码质量"),
+                    DictionaryMiB = Number(dictionary, 1, CompressionRules.DictionaryMaximum(method), "字典 MiB") ?? 0,
+                    Encryption = key.Length > 0 ? ArchiveService.SevenEncryption[encryption.SelectedIndex] : "AES256",
+                    EncryptNames = protectNames.SelectedIndex == 0
+                };
+            }
             folder = Path.Combine(FileSystem.AppDataDirectory, "Archives", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
             string output = Path.Combine(folder, name + ext);
@@ -381,7 +509,7 @@ public sealed partial class MainPage : ContentPage
         formatPicker.IsEnabled = false;
         levelPicker.IsEnabled = false;
         outputName.IsEnabled = false;
-        extractionPassword.IsEnabled = false;
+        extractionPassword.IsEnabled = extractEncoding.IsEnabled = false;
         encPassword.IsEnabled = packageSettings.IsEnabled = false;
         fileList.IsEnabled = false;
         cancelButton.IsVisible = true;
@@ -397,7 +525,7 @@ public sealed partial class MainPage : ContentPage
         formatPicker.IsEnabled = true;
         levelPicker.IsEnabled = true;
         outputName.IsEnabled = true;
-        extractionPassword.IsEnabled = true;
+        extractionPassword.IsEnabled = extractEncoding.IsEnabled = true;
         encPassword.IsEnabled = packageSettings.IsEnabled = true;
         fileList.IsEnabled = true;
         cancelButton.IsVisible = false;

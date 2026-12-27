@@ -11,6 +11,7 @@ internal sealed class ArchiveToolsPage : ContentPage
     private readonly VerticalStackLayout commands = new() { Spacing = 10 };
     private readonly Picker algorithm = new() { Title = "校验算法" };
     private readonly Entry password = new() { Placeholder = "加密归档密码（如需要）", IsPassword = true };
+    private readonly ZipEncodingPicker zipEncoding = new() { IsVisible = false };
     private readonly ProgressBar progress = new() { IsVisible = false };
     private readonly Button stop = ActionButton("取消任务");
     private readonly Button export = ActionButton("导出选中内容", true);
@@ -24,6 +25,7 @@ internal sealed class ArchiveToolsPage : ContentPage
     private readonly ScrollView scroll = new();
     private ImportedFile? archive;
     private ArchiveBrowser? browser;
+    private ArchiveService.TarIndex? tarIndex;
     private int page;
     private CancellationTokenSource? active;
     private bool leaving;
@@ -66,6 +68,9 @@ internal sealed class ArchiveToolsPage : ContentPage
         browserPanel.Add(entries);
         commands.Add(share);
         commands.Add(password);
+        password.TextChanged += (_, _) => archive?.ClearPreview();
+        zipEncoding.SelectedIndexChanged += (_, _) => archive?.ClearPreview();
+        commands.Add(zipEncoding);
         commands.Add(choose);
         commands.Add(browserPanel);
         commands.Add(new BoxView { HeightRequest = 1, Color = Color.FromArgb("#D9DBEB") });
@@ -73,7 +78,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         commands.Add(checksum);
         commands.Add(resume);
         commands.Add(recover);
-        commands.Add(new Label { Text = "续解压会保存一份快照。恢复会跳过损坏条目，只保留校验通过的文件。两者都需要未加密且目录可读的 ZIP。", FontSize = 13, TextColor = Color.FromArgb("#626985") });
+        commands.Add(new Label { Text = "适用于未加密 ZIP。续解压会保存快照，需要完整目录。恢复时若目录损坏，会按文件头依次读取，遇到无法辨认的条目即停止，只保留校验通过的文件。", FontSize = 13, TextColor = Color.FromArgb("#626985") });
         scroll.Content = commands;
         var layout = new Grid { Padding = 16, RowSpacing = 10, RowDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
         layout.Add(new VerticalStackLayout { Spacing = 6, Children = { message, progress, stop } }, 0, 0);
@@ -157,20 +162,24 @@ internal sealed class ArchiveToolsPage : ContentPage
             Path.Combine(FileSystem.CacheDirectory, "archive-tools"), token);
         try
         {
-            var items = await ArchiveService.ListAsync(candidate.Path, password.Text, token);
+            var index = candidate.Path.EndsWith(".tar", StringComparison.OrdinalIgnoreCase)
+                ? await ArchiveService.TarIndex.OpenAsync(candidate.Path, token) : null;
+            var items = index?.Items ?? await ArchiveService.ListAsync(candidate.Path, password.Text, token);
             var model = await Task.Run(() => new ArchiveBrowser(items), token);
             token.ThrowIfCancellationRequested();
             reclaim.IsVisible = reclaimHint.IsVisible = candidate.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                 && new FileInfo(candidate.Path).Length < uint.MaxValue && items.Count > 0 && !items.Any(item => item.Encrypted);
             archive?.Dispose();
             archive = candidate;
+            zipEncoding.IsVisible = Path.GetExtension(candidate.Path).ToLowerInvariant() is ".zip" or ".zipx" or ".mp4" or ".mkv";
+            tarIndex = index;
             browser = model;
         }
         finally { if (archive != candidate) candidate.Dispose(); }
         page = 0;
         browserPanel.IsVisible = true;
         Render();
-        message.Text = $"{browser.Count} 个条目。点文件夹进入，勾选后可跨目录导出。";
+        message.Text = $"{browser.Count} 个条目。点文件夹进入，点“预览”只打开该文件。勾选后可跨目录导出。";
     }
 
     private void Navigate(string folder)
@@ -212,7 +221,49 @@ internal sealed class ArchiveToolsPage : ContentPage
             var line = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) }, ColumnSpacing = 6, MinimumHeightRequest = 48 };
             line.Add(check, 0, 0);
             line.Add(label, 1, 0);
+            if (!row.Directory && row.Size is >= 0 and <= ImportedFile.PreviewLimit && CanPreview(row.Name))
+            {
+                var preview = ActionButton("预览");
+                SemanticProperties.SetDescription(preview, "预览 " + row.Name);
+                preview.Clicked += async (_, _) => await RunAsync("预览", token => PreviewAsync(row, token));
+                line.ColumnDefinitions.Add(new(GridLength.Auto));
+                line.Add(preview, 2, 0);
+            }
             entries.Add(line);
+        }
+    }
+
+    private static bool CanPreview(string name) => Path.GetExtension(name).ToLowerInvariant() is
+        ".txt" or ".md" or ".json" or ".xml" or ".csv" or ".log" or ".pdf" or ".png" or ".jpg" or
+        ".jpeg" or ".gif" or ".webp" or ".bmp" or ".mp3" or ".mp4" or ".mkv" or ".wav" or ".flac" or ".ogg" or ".mov";
+
+    private Task<IReadOnlyList<string>> ReadSelectionAsync(string root, Func<string, bool> selection, CancellationToken token)
+    {
+        var index = tarIndex;
+        string path = archive!.Path;
+        string? key = password.Text;
+        int zipPage = zipEncoding.CodePage;
+        var reporter = Reporter(token);
+        return Task.Run(() => index != null ? index.ExportAsync(root, selection, reporter, token)
+            : ArchiveService.ExtractAsync(path, root, reporter, token, key, selection, zipPage), token);
+    }
+
+    private async Task PreviewAsync(ArchiveBrowser.Row row, CancellationToken token)
+    {
+        if (archive == null || row.Size is not long length) return;
+        try
+        {
+            string file = await archive.PreviewAsync(row.Path, length, ReadSelectionAsync, token);
+            token.ThrowIfCancellationRequested();
+            stop.IsVisible = false;
+            if (!await Launcher.Default.OpenAsync(new OpenFileRequest(row.Name, new ReadOnlyFile(file))))
+                throw new IOException("系统无法打开此类型，请勾选并导出文件。");
+            message.Text = "已打开 " + row.Name + "，仅缓存最近一次预览。";
+        }
+        catch
+        {
+            archive.ClearPreview();
+            throw;
         }
     }
 
@@ -232,6 +283,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         finally
         {
             archive = null;
+            zipEncoding.IsVisible = false;
             browser = null;
             entries.Clear();
             browserPanel.IsVisible = false;
@@ -242,13 +294,10 @@ internal sealed class ArchiveToolsPage : ContentPage
     {
         if (archive is null || browser is null || browser.SelectedCount == 0) return;
         var selection = browser.CaptureSelection();
-        var reporter = Reporter(token);
-        string path = archive.Path;
-        string? key = password.Text;
         string root = Path.Combine(FileSystem.AppDataDirectory, "Extracted", "selected-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var files = await Task.Run(() => ArchiveService.ExtractAsync(path, root, reporter, token, key, selection), token);
+            var files = await ReadSelectionAsync(root, selection, token);
             token.ThrowIfCancellationRequested();
             Publish(files, "导出完成");
         }
@@ -272,7 +321,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         string selected = algorithm.SelectedItem?.ToString() ?? "SHA-256";
         string value;
         await using (var input = await picked.OpenReadAsync())
-            value = await Task.Run(() => FileChecksums.ComputeAsync(input, selected, token), token);
+            value = await Task.Run(() => FileChecksums.ComputeAsync(input, selected, token, picked.FileName), token);
         token.ThrowIfCancellationRequested();
         stop.IsVisible = false;
         message.Text = $"{picked.FileName} · {selected} 校验完成。";
@@ -285,13 +334,18 @@ internal sealed class ArchiveToolsPage : ContentPage
 
     private async Task RecoverAsync(CancellationToken token)
     {
-        var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择目录可读的未加密 ZIP" });
+        var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择要恢复的未加密 ZIP" });
         if (picked is null) return;
         var reporter = Reporter(token);
         string parent = Path.Combine(FileSystem.AppDataDirectory, "Extracted");
         await using var input = await picked.OpenReadAsync();
         var result = await Task.Run(() => ZipJobs.RecoverAsync(input, parent, reporter, token), token);
-        Publish(result.Files, "恢复完成");
+        Publish(result.Files, result.FromLocalHeaders ? "目录已损坏，按本地文件头恢复" : "恢复完成");
+        if (result.FromLocalHeaders)
+        {
+            message.Text += "无法确认是否已找回全部文件。";
+            return;
+        }
         if (result.Skipped.Count > 0)
             message.Text += $" 跳过 {result.Skipped.Count} 个损坏或不支持的条目：" + string.Join("、", result.Skipped.Take(3)) + (result.Skipped.Count > 3 ? "…" : "");
     }

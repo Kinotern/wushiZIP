@@ -51,7 +51,7 @@ def fetch_verified(cache, url, sha256):
     with tempfile.TemporaryDirectory(dir=cache) as temp:
         downloaded = Path(temp) / package.name
         run("curl.exe", "--fail", "--silent", "--show-error", "--location", "--http1.1",
-            "--retry", "3", "--connect-timeout", "15", "--max-time", "180",
+            "--retry", "3", "--connect-timeout", "15", "--max-time", "600",
             "--output", downloaded, url)
         if hashlib.sha256(downloaded.read_bytes()).hexdigest() != sha256:
             raise ValueError(f"Checksum mismatch for {package.name}.")
@@ -105,12 +105,14 @@ def prepare_tools(cache, tools, extractor):
     )
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         stage = Path(tmp)
-        run(extractor, "x", "-y", f"-o{stage}", package, "7z.exe", "7z.dll", "7zFM.exe", "7zG.exe",
-            "License.txt", "History.txt", "readme.txt")
+        seven_files = ("7z.exe", "7z.dll", "7z.sfx", "7zFM.exe", "7zG.exe", "License.txt", "History.txt", "readme.txt")
+        run(extractor, "x", "-y", f"-o{stage}", package, *seven_files)
         seven_root = tools / "7zip"
         seven_root.mkdir(parents=True)
-        for name in ("7z.exe", "7z.dll", "7zFM.exe", "7zG.exe", "License.txt", "History.txt", "readme.txt"):
+        for name in seven_files:
             shutil.copy2(required_file(stage / name), seven_root / name)
+        if hashlib.sha256((seven_root / "7z.sfx").read_bytes()).hexdigest() != "711c41754b12e60d8e9dcf403c3d747173a07493abafffe97e60d99dc598fbba":
+            raise ValueError("Unexpected SFX module")
 
     rhash = ROOT / "PC/third_party/RHash"
     c_dir = rhash / "librhash"
@@ -126,20 +128,33 @@ def prepare_tools(cache, tools, extractor):
     shutil.copy2(rhash / "COPYING", checksum_tools / "COPYING")
 
     android = ROOT / "android/android/project"
+    media = tools / "media"
+    media.mkdir()
+    for name in ("cover.mp4", "cover.mkv"):
+        shutil.copy2(required_file(android / "assets/media" / name), media / name)
+    lpaq = tools / "peazip/res/bin/lpaq"
+    lpaq.mkdir(parents=True)
+    run("g++", "-std=c++17", "-O2", "-fwrapv", "-static", ROOT / "third-party/lpaq1/lpaq1.cpp", "-o", lpaq / "lpaq1.exe")
+    shutil.copy2(ROOT / "third-party/PeaZip/peazip-11.5.0.src/res/share/copying/third-parties/lpaq COPYING.txt", lpaq / "COPYING.txt")
     source = android / "src"
     enc_core = required_file(android / "libs/enc-core.jar")
     enc_tools = tools / "enc"
     enc_tools.mkdir()
+    (enc_tools / "paranoia").mkdir()
+    # ZIP and media encryption must work without a system JDK or a Paranoia installation.
+    run(java_tool("jlink.exe"), "--add-modules", "java.base,jdk.charsets", "--no-header-files", "--no-man-pages",
+        "--strip-debug", "--output", enc_tools / "paranoia/runtime")
     core = source / "com/wushizip/core"
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         classes = Path(tmp)
         run(java_tool("javac.exe"), "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
             "-cp", enc_core, "-d", classes,
             *(core / name for name in (
-                "ZipEncoder.java", "ZipDirectory.java", "ZipTranscoder.java", "PeaPasswordProbe.java",
-            )), source / "sse/org/bouncycastle/crypto/digests/WhirlpoolDigest.java")
+                "ZipEncoder.java", "ZipDirectory.java", "ZipTranscoder.java", "PeaPasswordProbe.java", "EncEncoder.java",
+            )), source / "sse/org/bouncycastle/crypto/digests/WhirlpoolDigest.java", ROOT / "PC/bridge/PortableEnc.java")
         run(java_tool("jar.exe"), "cf", enc_tools / "ZipEncoder.jar", "-C", classes, ".")
     shutil.copy2(enc_core, enc_tools / enc_core.name)
+    shutil.copytree(ROOT / "android/android/enc-licenses", enc_tools / "licenses")
 
 
 def publish(project, output, intermediate, env, *properties):
@@ -175,7 +190,8 @@ def build(output, extractor, proxy):
         publish(ROOT / "PC/WushiZip.csproj", app, stage / "pc-obj", env,
                 f"-p:WushiZipToolsDir={tools}")
         required_file(app / "wushiZIP.exe")
-        for name in ("7zip/7z.exe", "7zip/7z.dll", "checksum/librhash.dll", "enc/ZipEncoder.jar"):
+        for name in ("7zip/7z.exe", "7zip/7z.dll", "7zip/7z.sfx", "checksum/librhash.dll", "enc/ZipEncoder.jar",
+                     "enc/paranoia/runtime/bin/java.exe", "media/cover.mp4", "media/cover.mkv", "peazip/res/bin/lpaq/lpaq1.exe"):
             required_file(app / "tools" / name)
 
         for name in ("hatchzip/hatchzip.exe", "ratarmount/python.exe", "ratarmount/ratarmount_bridge.py"):

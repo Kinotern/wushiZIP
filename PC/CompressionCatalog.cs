@@ -5,21 +5,22 @@ public static class CompressionCatalog
     public static readonly string[] ZipMethods={"Deflate","Copy","Deflate64","BZip2","LZMA","PPMd","ZSTD","XZ"};
     public static readonly string[] ArcMethods={"0","1","2","3","4","5","6","7","8","9","lzma","ppmd","grzip","tor","rep","dict","delta","exe","mm"};
     public static readonly string[] PeaMethods={"PCOMPRESS0","PCOMPRESS1","PCOMPRESS2","PCOMPRESS3"};
-    public static readonly string[] Filters={"Auto","off","BCJ","BCJ2","ARM","ARMT","ARM64","PPC","IA64","SPARC","RISCV","Delta","Swap2","Swap4"};
+    public static readonly string[] Filters=CompressionRules.Filters;
     public static IReadOnlyList<string> Methods(ArchiveFormat format)=>format.Id switch{
         "7z"=>CompressionEngine.SevenZipMethods.Concat(CompressionRules.SevenZipLabels).Distinct().ToArray(),
-        "zip" or "zipx" or "mp4" or "mp4zarchive" or "mkv" or "apate"=>ZipMethods,
+        "zip" or "zipx" or "enc" or "mp4" or "mp4zarchive" or "mkv" or "apate"=>ZipMethods,
         "arc"=>ArcMethods,"pea"=>PeaMethods,"zpaq"=>new[]{"0","1","2","3","4","5"},
         "lpaq1" or "lpaq5" or "lpaq8"=>new[]{"0","1","2","3","4","5","6","7","8","9"},
         "paq8f" or "paq8l" or "paq8o" or "paq8jd"=>new[]{"0","1","2","3","4","5","6","7","8"},
         _=>new[]{"Default"}};
     public static IReadOnlyList<string> Encryption(ArchiveFormat format)=>format.Id switch{
+        "enc"=>new[]{"AES256","RC6-256","Serpent-256","Blowfish","Twofish-256","GOST 28147","Blowfish-448","Threefish-1024","Shacal-2","Paranoia Cascade"},
         "7z"=>new[]{"AES256","XChaCha20","XChaCha20-Poly1305","AXP","AXA","XAA"},
         "arc"=>new[]{"aes","blowfish","serpent","twofish"},
         "pea"=>new[]{"EAX256","TF256","SP256","EAX","TF","SP","HMAC","TRIATS","TRITSA","TRISAT","SRIATS","SRITSA","SRISAT","HRIATS","HRITSA","HRISAT"},
         "zpaq"=>new[]{"AES256"},_=>new[]{"AES256"}};
     public static string NormalizeMethod(ArchiveFormat format,string method)=>method is "LZMA2" or "Default"&&!Methods(format).Contains(method)?format.Id switch{
-        "zip" or "zipx" or "mp4" or "mp4zarchive" or "mkv" or "apate"=>"Deflate","arc"=>"3","pea"=>"PCOMPRESS2","zpaq"=>"1","lpaq1" or "lpaq5" or "lpaq8"=>"1","paq8f" or "paq8l" or "paq8o" or "paq8jd"=>"1",_=>"Default"}:method;
+        "zip" or "zipx" or "enc" or "mp4" or "mp4zarchive" or "mkv" or "apate"=>"Deflate","arc"=>"3","pea"=>"PCOMPRESS2","zpaq"=>"1","lpaq1" or "lpaq5" or "lpaq8"=>"1","paq8f" or "paq8l" or "paq8o" or "paq8jd"=>"1",_=>"Default"}:method;
     public static bool IsExtra(string id)=>id is "arc" or "pea" or "zpaq" or "bcm" or "balz" or "quad" or "lpaq1" or "lpaq5" or "lpaq8" or "paq8f" or "paq8l" or "paq8o" or "paq8jd" or "upx";
     public static IEnumerable<ArchiveFormat> Extras=>new[]{
         new ArchiveFormat("zipx","ZIPX", ".zipx","zip",Password:true),new("arc","ARC · FreeArc", ".arc",null,Password:true),

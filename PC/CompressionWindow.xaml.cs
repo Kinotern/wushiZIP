@@ -82,7 +82,7 @@ public partial class CompressionWindow : Window
         string native = CompressionRules.NativeMethod(method);
         var range = CompressionRules.QualityRange(method);
         int dictionaryMax = CompressionRules.DictionaryMaximum(method);
-        SetRowVisible(2, native != "Copy" && (seven || format.Id == "upx" || (!seven && format.NativeType is not (null or "tar"))));
+        SetRowVisible(2, native != "Copy" && (seven || format.Id is "upx" or "enc" or "mp4" or "mp4zarchive" or "mkv" or "apate" || format.NativeType is not (null or "tar")));
         SetRowVisible(6, seven && range.Max > 0);
         SetRowVisible(7, seven && native is "LZMA" or "LZMA2" or "FLZMA2");
         SetRowVisible(8, seven && native is "LZMA" or "LZMA2" or "FLZMA2" or "BZip2" or "ZSTD" or "LZ4" or "LZ5" or "LIZARD");
@@ -110,6 +110,7 @@ public partial class CompressionWindow : Window
         SetRowVisible(3, format.Password);
         SetRowVisible(4, format.Password && (seven || Encryption.Items.Count > 1));
         EncryptNames.Visibility = seven ? Visibility.Visible : Visibility.Collapsed;
+        EncVersion.Visibility = format.Id == "enc" ? Visibility.Visible : Visibility.Collapsed;
         if (!seven) SelfExtract.IsChecked = false;
         SetRowVisible(5, format.Id != "upx");
         SelfExtract.Visibility = seven ? Visibility.Visible : Visibility.Collapsed;
@@ -127,6 +128,7 @@ public partial class CompressionWindow : Window
             "mp4zarchive" => "MP4 ZArchiver：ZIP 位于 ftyp 后的 free 原子，并同步调整视频 stco/co64 偏移。",
             "mkv" => "Steganographier MKV：压缩包作为 Matroska 附件，视频轨道保留。",
             "apate" => "Apate：保存被面具替换的原文件头；属于格式伪装，密码用于内层 ZIP 加密。",
+            "enc" => "先按所选编码创建 ZIP，再用 SSE 加密整个归档。与其他软件互通时建议使用 Deflate。",
             "7z" => "加密文件头需设置密码：整体保护文件名、目录结构、大小与头部校验信息；不提供单独的 hash 加密开关。可生成自解压 EXE 或普通分卷。",
             "upx" => "UPX 只压缩一个受支持的可执行文件；保留附加数据，不作为文件夹归档格式。",
             "pea" => "使用 PeaZip PEA 后端，可选择压缩与加密。HMAC 仅提供完整性认证，内容不会加密。",
@@ -141,6 +143,17 @@ public partial class CompressionWindow : Window
     private void SfxChanged(object sender, RoutedEventArgs e)
     {
         if (Output == null || Format?.SelectedItem is not ArchiveFormat format) return;
+        if (format.Id == "7z")
+        {
+            bool sfx = SelfExtract.IsChecked == true;
+            var previousMethod = Method.SelectedItem as string;
+            var previousFilter = Filter.SelectedItem as string;
+            Method.ItemsSource = sfx ? CompressionRules.SevenZipLabels.Where(CompressionRules.SfxMethod).ToArray() : CompressionRules.SevenZipLabels;
+            Method.SelectedIndex = Math.Max(0, Method.Items.IndexOf(previousMethod));
+            Filter.ItemsSource = sfx ? CompressionRules.Filters.Where(CompressionRules.SfxFilter).ToArray() : CompressionRules.Filters;
+            Filter.SelectedIndex = Math.Max(0, Filter.Items.IndexOf(previousFilter));
+            UpdateRanges();
+        }
         string suffix = SelfExtract.IsChecked == true ? ".exe" : format.Extension;
         if (Output.Text.EndsWith(previousExtension, StringComparison.OrdinalIgnoreCase)) Output.Text = Output.Text[..^previousExtension.Length] + suffix;
         previousExtension = suffix;
@@ -189,7 +202,7 @@ public partial class CompressionWindow : Window
                 CodecQuality.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(CodecQuality.Text) ? int.Parse(CodecQuality.Text) : null,
                 Threads.Visibility == Visibility.Visible ? int.Parse(Threads.Text) : 0,
                 Dictionary.Visibility == Visibility.Visible ? int.Parse(Dictionary.Text) : 0,
-                PasswordEncoding.SelectedValue is int codePage ? codePage : 65001, seven ? SolidSize.Text : "Auto");
+                PasswordEncoding.SelectedValue is int codePage ? codePage : 65001, seven ? SolidSize.Text : "Auto", EncVersion.SelectedIndex == 1 ? 3 : 4);
             var engine = new CompressionEngine(new Progress<ProgressUpdate>(update =>
             {
                 if (lastMessage != update.Message) { Log.AppendText(update.Message + "\n"); Log.ScrollToEnd(); lastMessage = update.Message; }

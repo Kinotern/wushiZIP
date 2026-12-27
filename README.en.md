@@ -4,7 +4,7 @@
 
 The current organized version is **1.7.1**, tagged [v1.7.1](https://github.com/Kinotern/wushiZIP/tree/v1.7.1). It builds on the author’s 1.7.0 source with the repository structure, release entry points, and cloud builds organized.
 
-wushiZIP is an archive tool for Windows and Android. The Apple directory contains an experimental port. See the [Apple build notes](Apple/README.md).
+wushiZIP runs on Windows and Android. The iOS and macOS (Mac Catalyst) ports share the 7-Zip ZS engine, 54 checksum algorithms, SSE v3/v4 with ten ciphers, and ZIP-based media containers. See the [platform comparison](Apple/平台对照.md) and [Apple build notes](Apple/README.md) for limitations.
 
 ## GitHub Actions
 

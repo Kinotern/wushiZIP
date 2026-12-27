@@ -9,8 +9,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--sdk', default=os.environ.get('ANDROID_SDK_ROOT', str(root / 'sdk')))
 parser.add_argument('--build-dir', type=Path)
 parser.add_argument('--unsigned', action='store_true', help='Build a verified, aligned APK without signing material')
+parser.add_argument('--test-package', action='store_true', help='Separate app ID and provider for a local test installation')
 parser.add_argument('--hatchzip-library', type=Path, required=True, help='Built ARM64 HatchZip JNI library')
 options = parser.parse_args()
+if options.test_package and not options.unsigned:
+    parser.error('--test-package must use --unsigned and a separate test signing key')
+portable_library = options.hatchzip_library.with_name('libwzportable.so')
 project = root / 'project'
 sdk = Path(options.sdk).resolve()
 tools = sdk / 'build-tools' / '35.0.1'
@@ -29,7 +33,8 @@ else:
 required = (
     java / 'java.exe', tools / 'aapt2.exe', tools / 'zipalign.exe',
     tools / 'aapt.exe', tools / 'lib' / 'd8.jar', tools / 'core-lambda-stubs.jar',
-    platform, root / 'deps' / 'ecj-3.38.0.jar', options.hatchzip_library,
+    platform, root / 'deps' / 'ecj-3.38.0.jar', root / 'deps' / 'commons-compress-1.21.jar',
+    options.hatchzip_library, portable_library,
 )
 if not options.unsigned:
     required += (tools / 'lib' / 'apksigner.jar', root / 'keys' / 'wushiZIP.p12',
@@ -47,12 +52,24 @@ build.mkdir(parents=True, exist_ok=True)
 staging = build / 'project'
 shutil.copytree(project, staging)
 project = staging
-native_library = project / 'libs/arm64-v8a/libhatchzip_android.so'
-shutil.copy2(options.hatchzip_library, native_library)
-with native_library.open('rb') as library:
-    header = library.read(20)
-if header[:6] != b'\x7fELF\x02\x01' or header[18:20] != b'\xb7\x00':
-    raise ValueError('HatchZip JNI library must be a 64-bit ARM ELF file.')
+if options.test_package:
+    # Modify only the staging copy. Keep the Java package/JNI names and release app intact.
+    manifest_file = project / 'AndroidManifest.xml'
+    staged_manifest = manifest_file.read_text(encoding='utf-8')
+    staged_manifest = staged_manifest.replace('package="com.wushizip.android"', 'package="com.wushizip.android.preview"')
+    staged_manifest = staged_manifest.replace('android:name=".', 'android:name="com.wushizip.android.')
+    staged_manifest = staged_manifest.replace('android:targetActivity=".', 'android:targetActivity="com.wushizip.android.')
+    staged_manifest = staged_manifest.replace('android:label="wushiZIP"', 'android:label="wushiZIP 测试版"')
+    manifest_file.write_text(staged_manifest.replace('com.wushizip.android.results', 'com.wushizip.android.preview.results'), encoding='utf-8')
+    for activity in ('MainActivity.java', 'ArchiveToolsActivity.java'):
+        path = project / 'src/com/wushizip/android' / activity
+        path.write_text(path.read_text(encoding='utf-8').replace('com.wushizip.android.results', 'com.wushizip.android.preview.results'), encoding='utf-8')
+for source, name in [(options.hatchzip_library, 'libhatchzip_android.so'), (portable_library, 'libwzportable.so')]:
+    with source.open('rb') as library:
+        header = library.read(20)
+    if header[:6] != b'\x7fELF\x02\x01' or header[18:20] != b'\xb7\x00':
+        raise ValueError(name + ' must be a 64-bit ARM ELF file.')
+    shutil.copy2(source, project / 'libs/arm64-v8a' / name)
 classes, generated, dex = (build / name for name in ('classes', 'generated', 'dex'))
 for directory in (classes, generated, dex): directory.mkdir(exist_ok=False)
 env = os.environ.copy()
@@ -68,8 +85,17 @@ def run(args):
 
 assets = project / 'assets'
 assets.mkdir(exist_ok=True)
+licenses = assets / 'licenses'
+licenses.mkdir(exist_ok=True)
+shutil.copy2(root.parents[1] / 'PC/third_party/RHash/COPYING', licenses / 'RHash.txt')
+shutil.copy2(root / 'native/7-Zip-zstd/DOC/License.txt', licenses / '7-Zip-ZS.txt')
+shutil.copy2(root / 'native/7-Zip-zstd/C/hashes/md2.c', licenses / 'MD2.txt')
+with zipfile.ZipFile(root / 'deps/commons-compress-1.21.jar') as commons:
+    for document in ('LICENSE.txt', 'NOTICE.txt'):
+        (licenses / ('commons-' + document)).write_bytes(commons.read('META-INF/' + document))
 (assets / 'help.txt').write_text('wushiZIP Android ' + version + '\n'
     '支持7-Zip ZS解压、MP4/MKV隐藏内容、Apate、Paranoia/SSE ENC、快速校验码和常用密码本。\n'
+    '快速校验支持常用11项一次计算，也可单选Windows版54种算法之一。普通TAR可按索引提取所选文件。\n'
     '压缩/加密：7Z、ZIP/ZIPX、TAR、WIM、GZip、BZip2、XZ、Zstd、Brotli、LZ4、LZ5、Lizard、ENC、ZPAQ、LPAQ1/5/8、PAQ8F/L/O/JD。\n'
     '媒体格式分别选择 Steganographier MP4、MKV 附件、MP4 ZArchiver 和 Apate MP4。\n'
     '7Z 提供13种编码和6种加密；ZIP的8种编码均支持多语言密码，保留所选编码。\n'
@@ -102,9 +128,16 @@ assets.mkdir(exist_ok=True)
 compiled = build / 'resources.zip'
 run([tools / 'aapt2.exe', 'compile', '--dir', 'project/res', '-o', 'resources.zip'])
 resources = build / 'resources.apk'
-run([tools / 'aapt2.exe', 'link', '-o', 'resources.apk', '-I', platform, '--manifest', 'project/AndroidManifest.xml', '--java', 'generated', '-A', 'project/assets', '--auto-add-overlay', 'resources.zip'])
+run([tools / 'aapt2.exe', 'link', '-o', 'resources.apk', '-I', platform, '--manifest', 'project/AndroidManifest.xml', '--java', 'generated', '--custom-package', 'com.wushizip.android', '-A', 'project/assets', '--auto-add-overlay', 'resources.zip'])
 files = [p for p in (project / 'src').rglob('*.java') if p.name != 'EncAdapter.java'] + list(generated.rglob('*.java'))
-jars = list((project / 'libs').glob('*.jar'))
+# The legacy ENC jar embeds an incompatible, package-private ZipEncodingHelper.
+# Use one complete Commons Compress version for TAR, ZIP and the ENC fallback.
+enc = build / 'enc-without-commons.jar'
+with zipfile.ZipFile(project / 'libs' / 'enc-core.jar') as source, zipfile.ZipFile(enc, 'w') as target:
+    for item in source.infolist():
+        if not item.filename.startswith('org/apache/commons/compress/'):
+            target.writestr(item, source.read(item))
+jars = [enc, root / 'deps' / 'commons-compress-1.21.jar']
 classpath = os.pathsep.join(str(p.resolve()) for p in jars)
 arguments = ['-source', '8', '-target', '8', '-encoding', 'UTF-8', '-bootclasspath', str(platform) + os.pathsep + str(tools / 'core-lambda-stubs.jar'), '-classpath', classpath, '-d', str(classes)] + [str(p.resolve()) for p in files]
 argfile = build / 'javac.args'

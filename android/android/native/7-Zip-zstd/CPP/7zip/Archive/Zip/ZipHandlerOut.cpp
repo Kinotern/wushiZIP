@@ -412,10 +412,17 @@ Z7_COM7F_IMF(CHandler::UpdateItems(ISequentialOutStream *outStream, UInt32 numIt
       if (!m_ForceAesMode)
         options.IsAesMode = thereAreAesUpdates;
 
+#ifdef WUSHI_ZIP_BYTES
+      if (!password) return E_INVALIDARG;
+      BSTR bytes = *(&password);
+      options.Password.SetFrom((const char *)bytes, SysStringByteLen(bytes));
+      memset(bytes, 0, SysStringByteLen(bytes));
+#else
       if (!IsSimpleAsciiString(password))
         return E_INVALIDARG;
       if (password)
         UnicodeStringToMultiByte2(options.Password, (LPCOLESTR)password, CP_OEMCP);
+#endif
       if (options.IsAesMode)
       {
         if (options.Password.Len() > NCrypto::NWzAes::kPasswordSizeMax)

@@ -64,7 +64,12 @@ static void AddAesExtra(CItem &item, Byte aesKeyMode, UInt16 method)
   wzAesField.Strength = aesKeyMode;
   wzAesField.Method = method;
   item.Method = NFileHeader::NCompressionMethod::kWzAES;
+#ifdef WUSHI_ZIP_BYTES
+  // The desktop and Android ZipTranscoder bridges use AE-1 with the original CRC.
+  wzAesField.VendorVersion = 1;
+#else
   item.Crc = 0;
+#endif
   CExtraSubBlock sb;
   wzAesField.SetSubBlock(sb);
   item.LocalExtra.SubBlocks.Add(sb);

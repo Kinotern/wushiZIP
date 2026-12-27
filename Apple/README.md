@@ -7,16 +7,19 @@ Apple 端采用 .NET MAUI 单项目，目标为 iOS 和 Mac Catalyst；共享归
 ## 当前可用范围
 
 - 从系统文件选择器导入，移除和清空列表会清理对应的缓存副本。密码优先级：单独密码、ENC 专用密码（仅 .enc）、统一密码。同组分卷只需设置一次，密码冲突时会提示。
-- 7Z / Windows 自解压 EXE：创建 LZMA 归档，设密码时以 7zAES 加密内容和文件名。EXE 内嵌校验过的 7-Zip 模块，在 Windows 运行；Apple 端可浏览、解包，不执行 EXE。
-- ENC：创建、浏览、解压 Paranoia / SSE v3 和 v4。支持 AES、RC6、Serpent、Blowfish、Twofish、GOST、Blowfish-448 和 Threefish。输入密码后才可创建；导出前验证完整性。
-- ZIP 和三种 MP4（Steganographier、Steganographier ZArchiver、Apate）可使用 UTF-8 密码和 AES-256 加密 ZIP 内容。视频封面与 ZIP 文件名不加密。可更换或重置封面；未指定时前两种使用内置封面，Apate 使用简短文件头。
+- 7Z：直接使用仓库中的 7-Zip ZS 原生处理器，支持 LZMA2、LZMA、PPMd、Copy、BZip2、Deflate、Deflate64、FLZMA2、ZSTD、Brotli、LZ4、LZ5、Lizard。可设置质量、字典、线程、固实大小、预处理和文件名加密。加密选项为 AES256、XChaCha20、XChaCha20-Poly1305、AXP、AXA、XAA；扩展算法需要兼容的解压器。
+- Windows 自解压 EXE：使用经过校验的 7z.sfx，支持 LZMA2、FLZMA2、LZMA、Copy、PPMd 和 ZSTD，不提供 Swap2/Swap4。Apple 端可创建、浏览和解包，运行 EXE 需要 Windows。
+- ENC：创建、浏览、解压 Paranoia / SSE v3 和 v4。支持 AES、RC6、Serpent、Blowfish、Twofish、GOST、Blowfish-448、Threefish、Shacal-2 和 Paranoia Cascade。先生成未加密的内层 ZIP，再加密整个归档，验证通过后才解包。
+- ZIP、ZIPX、ENC 和视频的内层 ZIP 可选 Deflate、Copy、Deflate64、BZip2、LZMA、PPMd、ZSTD、XZ。ZIP 和视频支持 AES-256，密码编码默认 UTF-8，另可选 GBK、GB18030、Shift_JIS、Big5、UTF-16/32 大小端、EUC-KR、Windows-1252、IBM437、ISO-8859-1。密码最长 99 个编码字节，解压和预览要选与压缩时一致的编码。ENC 密码格式由 SSE 固定。
+- 视频格式：Steganographier MP4、MP4 ZArchiver、Apate MP4 和 MKV 单 ZIP 附件。视频封面与 ZIP 文件名不加密。可更换或重置封面；未指定时 Apate 使用简短文件头，其余使用内置封面。MKV 目前要求封面没有现成附件。
 - 除自解压 EXE 外，创建时可设置分卷大小（如 100M、1G，最小 1 KiB）。分享时一起保存所有 .001、.002 等文件。批量解压或归档浏览时选齐数字分卷，自动排序并合并，检查缺号和重复编号。浏览时一次选一组。不等同于原生 .z01 或 .part1.rar 多卷格式。
-- 创建 ZIP、TAR、TAR.GZ、TAR.BZ2、TAR.ZST；单文件还可以创建 GZ、BZ2、ZST。ZIP、GZ、TAR.GZ、ZST、TAR.ZST 提供快速、标准和高压缩率三档。取消或失败时清理未完成的压缩文件。
+- 可创建普通 TAR、TAR.LPAQ1，以及 GZ、BZ2、XZ、ZST、Brotli、LZ4、LZ5、Lizard 的单文件流和 TAR 组合。LPAQ1 的可用内存级别按设备内存限制。
 - 解压以上格式以及 7Z、RAR、TAR.XZ、TAR.LZip、XZ、LZip。加密 ZIP、7Z、RAR 可输入密码解压；具体支持情况取决于归档采用的算法。解压有路径检查、50 GiB 输出限制和 100,000 个条目上限。
 - 归档工具按文件夹和页浏览，每页 30 项。点名称进入目录，勾选可跨页和跨目录保留，支持整目录勾选后排除部分文件。归档先复制到临时缓存，不需要把全部内容解压到磁盘。切换归档或退出浏览时释放副本，取消导出会清理本次输出。
-- 可直接读取文件流，计算并复制 SHA-256、SHA-512、SHA-1、MD5、CRC-32 校验码。
+- 普通 TAR 通过偏移索引按需导出。支持预览 512 MiB 以内的常用文档、图片、音视频。重复打开同一个文件会复用预览；切换文件、修改密码或编码、退出归档时清理预览缓存。
+- 可直接读取文件流，计算和复制与 Windows 目录对应的 54 种校验码。
 - 未加密 ZIP 可新建、暂停或选择已有任务继续。任务保留一份快照，逐个核对已完成文件的长度与 CRC-32，全部完成后删除快照。
-- 从目录可读的未加密 ZIP 恢复完好文件：跳过无法解码或校验失败的条目，保留原包。不能重建丢失的中央目录或找回已经丢失的数据。
+- 未加密 ZIP 恢复：中央目录可读时跳过损坏条目；目录丢失时按本地文件头顺序读取，遇到无法辨认的记录时停止。只发布通过长度和 CRC 校验的文件，原包保留。
 - 浏览小于 4 GiB 的普通未加密 ZIP 时，可选择解压整个包并逐步释放浏览缓存。按本地记录从后向前解压，每项通过校验后截短应用的缓存副本。原包保持完整，开始时仍需完整副本的空间。该模式不支持续解压、分卷和 ZIP64。
 
 结果保存在应用沙盒，可通过系统分享面板导出。应用内浏览不挂载系统目录。合并分卷或打开加密容器需要临时空间。密码只用于当前操作和列表，未移植 PC 密码本。
@@ -36,6 +39,13 @@ Apple 端采用 .NET MAUI 单项目，目标为 iOS 和 Mac Catalyst；共享归
     7z a -t7z -mhe=on -p测试テスト42 ../artifacts/apple/compat-check/multi.7z global.json
     7z a -tzip ../artifacts/apple/compat-check/deflate.zip README.md global.json
     dotnet run --project WushiZip.Tests/WushiZip.Tests.csproj -- ../artifacts/apple/compat-check
+
+在仓库根目录使用 Windows 安装后的 tools/enc 做双向 ENC 互测。先从 Apple 目录运行 Release 测试并带上 --export ../artifacts/apple/interop-zs 参数；然后在根目录执行：
+
+    python tests/portable/enc_interop.py artifacts/install-check/installed/tools/enc
+    python tests/portable/enc_interop.py artifacts/install-check/installed/tools/enc --check-inner artifacts/apple/interop-zs
+
+第一条核对 SSE v3/v4 全部 20 个组合；第二条独立解密并检查实际 ZIP 压缩方法及文件完整性。SHACAL-2 的前向分组操作移植自仓库安卓端 Bouncy Castle Shacal2Engine.java，级联顺序与 EncEncoder.java 相同，授权见 [Bouncy Castle](WushiZip.Core/BouncyCastle.LICENSE.md)。
 
 ## 构建
 

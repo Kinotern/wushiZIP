@@ -51,7 +51,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: wushiZIP-windows-x64
-          path: artifacts/windows/
+          path: artifacts/windows/installer/wushiZIP-Setup.exe
           if-no-files-found: error
 
   android:
@@ -88,41 +88,54 @@ jobs:
         run: python scripts/build/android_native.py --ndk "%ANDROID_HOME%/ndk/30.0.16248370" --output artifacts/android-native/libhatchzip_android.so
       - name: Restore pinned Android build inputs
         run: python scripts/build/restore_inputs.py android
-      - name: Build and verify unsigned APK
-        shell: cmd
-        run: python android/android/build_android.py --sdk "%ANDROID_HOME%" --build-dir artifacts/android --hatchzip-library artifacts/android-native/libhatchzip_android.so --unsigned
-      - name: Sign and verify release APK
+      - name: Build isolated preview APK
+        run: python android/android/build_android.py --sdk "$env:ANDROID_HOME" --build-dir artifacts/preview --hatchzip-library artifacts/android-native/libhatchzip_android.so --unsigned --test-package
+      - name: Sign and verify preview
+        run: python scripts/build/sign_android.py preview artifacts/preview
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wushiZIP-android-arm64-preview
+          path: artifacts/preview/*-arm64-preview.apk
+          if-no-files-found: error
+      - name: Check release signing configuration
+        id: release
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-        shell: pwsh
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+          ALIAS_SET: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          PASS_SET: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          $flags = @($env:STORE, $env:ALIAS_SET, $env:PASS_SET)
+          if ($flags -notcontains 'true') {
+            Write-Output '::notice::No release signing configured. Only the isolated preview is available.'
+          } elseif ($flags -contains 'false') {
+            throw 'Incomplete Android release configuration: check ANDROID_KEYSTORE_B64, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD.'
+          } else {
+            'enabled=true' >> $env:GITHUB_OUTPUT
+          }
+      - name: Build release APK
+        if: steps.release.outputs.enabled == 'true'
+        run: python android/android/build_android.py --sdk "$env:ANDROID_HOME" --build-dir artifacts/android --hatchzip-library artifacts/android-native/libhatchzip_android.so --unsigned
+      - name: Sign and verify release APK
+        if: steps.release.outputs.enabled == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          $apk = Get-Item artifacts/android/*-arm64-unsigned.apk
-          $signed = $apk.FullName.Replace('-unsigned.apk', '.apk')
-          $key = Join-Path $env:RUNNER_TEMP 'android-release.p12'
-          $signer = Join-Path $env:ANDROID_HOME 'build-tools/35.0.1/lib/apksigner.jar'
-          try {
-            [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:KEYSTORE_B64))
-            java -jar $signer sign --ks $key --ks-key-alias $env:KEY_ALIAS --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD --out $signed $apk.FullName
-            if ($LASTEXITCODE) { throw 'APK signing failed' }
-          } finally {
-            Remove-Item -LiteralPath $key -ErrorAction SilentlyContinue
-          }
-          $report = java -jar $signer verify --verbose --print-certs $signed
-          if ($LASTEXITCODE) { throw 'APK verification failed' }
-          $expected = '5d41cac1543a56526fbd69168e39c63501511323602736b895a02ec48d4214ad'
-          if ($report -notcontains "Signer #1 certificate SHA-256 digest: $expected") { throw 'Unexpected signing certificate' }
+        run: python scripts/build/sign_android.py release artifacts/android
       - uses: actions/upload-artifact@v6
+        if: steps.release.outputs.enabled == 'true'
         with:
-          name: wushiZIP-android-arm64${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && '-signed' || '-unsigned' }}
-          path: |
-            artifacts/android/${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && '*-arm64.apk' || '*-arm64-unsigned.apk' }}
-            artifacts/android/badging.txt
+          name: wushiZIP-android-arm64-signed
+          path: artifacts/android/*-arm64.apk
           if-no-files-found: error
 
   apple:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos, ios]
     runs-on: xcode-27
     timeout-minutes: 90
     env:
@@ -140,41 +153,64 @@ jobs:
       - name: Restore verified SFX module
         run: python scripts/build/restore_inputs.py apple
       - name: Test Apple archive operations
+        if: matrix.platform == 'macos'
         working-directory: Apple
         run: dotnet run --project WushiZip.Tests/WushiZip.Tests.csproj -c Release
       - name: Install Apple workloads
         working-directory: Apple
         run: dotnet workload install maui-ios maui-maccatalyst --version 11.0.101.2
-      - name: Build native Apple packages
-        run: bash Apple/build-apple.sh
-      - name: Verify DMGs and device IPA
+      - name: Build native packages
+        run: bash Apple/build-apple.sh ${{ matrix.platform }}
+      - name: Verify packages
         working-directory: artifacts/apple/dist
         run: |
           shasum -a 256 -c SHA256SUMS.txt
-          for arch in arm64 x64; do
-            hdiutil verify "wushiZIP-maccatalyst-$arch.dmg"
-          done
-          ipa=wushiZIP-ios-arm64-UNSIGNED.ipa
-          unzip -tq "$ipa"
-          unzip -p "$ipa" Payload/wushiZIP.app/Info.plist | plutil -extract CFBundleSupportedPlatforms.0 raw - | grep -Fx iPhoneOS
+          if [[ "${{ matrix.platform }}" == macos ]]; then
+            for arch in arm64 x64; do
+              hdiutil verify "wushiZIP-maccatalyst-$arch.dmg"
+            done
+          else
+            ipa=wushiZIP-ios-arm64-UNSIGNED.ipa
+            unzip -tq "$ipa"
+            unzip -p "$ipa" Payload/wushiZIP.app/Info.plist | plutil -extract CFBundleSupportedPlatforms.0 raw - | grep -Fx iPhoneOS
+          fi
       - uses: actions/upload-artifact@v6
+        if: matrix.platform == 'macos'
         with:
           name: wushiZIP-mac-dmg
           path: artifacts/apple/dist/*.dmg
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
+        if: matrix.platform == 'ios'
         with:
           name: wushiZIP-ios-arm64-unsigned
-          path: artifacts/apple/dist/*.ipa
+          path: artifacts/apple/dist/*-UNSIGNED.ipa
           if-no-files-found: error
 
   bundle:
     name: Bundle all platforms
     needs: [windows, android, apple]
+    if: "!cancelled() && needs.windows.result == 'success' && needs.apple.result == 'success'"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/upload-artifact/merge@v6
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: wushiZIP-*
+          path: packages
+          merge-multiple: true
+      - name: Check all four platforms and write checksums
+        working-directory: packages
+        run: |
+          test -s wushiZIP-Setup.exe
+          test -s wushiZIP-ios-arm64-UNSIGNED.ipa
+          test -s wushiZIP-maccatalyst-arm64.dmg
+          test -s wushiZIP-maccatalyst-x64.dmg
+          test -s wushiZIP-*-arm64-preview.apk
+          sha256sum *.exe *.apk *.ipa *.dmg > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
         with:
           name: wushiZIP-all-platforms
-          pattern: 'wushiZIP-*'
-          separate-directories: true
+          path: packages/
+          compression-level: 0
+          if-no-files-found: error

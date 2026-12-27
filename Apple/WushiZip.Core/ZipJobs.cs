@@ -7,7 +7,7 @@ namespace WushiZip.Core;
 public static class ZipJobs
 {
     public sealed record Job(string Id, string Name, string Source, string Output);
-    public sealed record Recovery(IReadOnlyList<string> Files, IReadOnlyList<string> Skipped);
+    public sealed record Recovery(IReadOnlyList<string> Files, IReadOnlyList<string> Skipped, bool FromLocalHeaders = false);
     private const long MaxBytes = 50L * 1024 * 1024 * 1024;
     private const int MaxEntries = 100_000;
 
@@ -110,7 +110,18 @@ public static class ZipJobs
     {
         cancel.ThrowIfCancellationRequested();
         if (!source.CanSeek) throw new IOException("该文件无法随机读取，请先保存至本机再恢复。");
-        using var archive = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
+        ZipArchive? catalog = null;
+        try
+        {
+            catalog = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
+            _ = catalog.Entries.Count;
+        }
+        catch (InvalidDataException)
+        {
+            catalog?.Dispose();
+            return await RecoverLocalAsync(source, parent, progress, cancel);
+        }
+        using var archive = catalog;
         var plan = MakePlan(archive, cancel);
         string folder = Path.Combine(parent, "recovered-" + Guid.NewGuid().ToString("N"));
         string stage = Path.Combine(folder, "file.tmp");
@@ -147,6 +158,77 @@ public static class ZipJobs
             cancel.ThrowIfCancellationRequested();
             if (files.Count == 0) Directory.Delete(folder);
             return new(files, skipped);
+        }
+        catch
+        {
+            Directory.Delete(folder, recursive: true);
+            throw;
+        }
+    }
+
+    // A missing end record prevents ZipArchive from opening. Walk local records instead.
+    // Stop on the first unreadable boundary: never guess the start of the next file.
+    private static async Task<Recovery> RecoverLocalAsync(Stream source, string parent,
+        IProgress<ArchiveProgress>? progress, CancellationToken cancel)
+    {
+        source.Position = 0;
+        using var zip = new ICSharpCode.SharpZipLib.Zip.ZipInputStream(source) { IsStreamOwner = false };
+        string folder = Path.Combine(parent, "recovered-" + Guid.NewGuid().ToString("N"));
+        string stage = Path.Combine(folder, "file.tmp");
+        var files = new List<string>();
+        var skipped = new List<string>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        byte[] buffer = new byte[131072];
+        long total = 0;
+        string current = "ZIP 目录缺失";
+        Directory.CreateDirectory(folder);
+        try
+        {
+            try
+            {
+                for (int index = 0; ; index++)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    var entry = zip.GetNextEntry();
+                    if (entry == null) break;
+                    if (index >= MaxEntries) throw new IOException("压缩包条目数超过安全限制。");
+                    if (entry.IsCrypted) throw new IOException("此恢复方式不支持加密条目。");
+                    current = ArchiveService.NormalizeEntry(entry.Name).Normalize();
+                    if (entry.IsDirectory) continue;
+                    if (current.Length == 0 || !names.Add(current)) throw new IOException("ZIP 路径为空或重复。");
+                    progress?.Report(new("按本地文件头恢复：" + current, (int)(source.Position * 99.0 / Math.Max(1,source.Length))));
+                    long length = 0;
+                    uint crc = uint.MaxValue;
+                    await using (var output = File.Open(stage, FileMode.CreateNew, FileAccess.Write))
+                    {
+                        int count;
+                        while ((count = zip.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            cancel.ThrowIfCancellationRequested();
+                            total += count;
+                            if (total > MaxBytes) throw new IOException("ZIP 解压数据超过 50 GiB。");
+                            length += count;
+                            crc = FileChecksums.UpdateCrc(crc, buffer.AsSpan(0, count));
+                            await output.WriteAsync(buffer.AsMemory(0, count), cancel);
+                        }
+                    }
+                    if (length != entry.Size || entry.Crc != (long)~crc) throw new InvalidDataException("ZIP 条目校验失败。");
+                    cancel.ThrowIfCancellationRequested();
+                    string target = Path.Combine(folder, "files", current);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Move(stage, target);
+                    files.Add(target);
+                    current = "ZIP 目录缺失，后续内容无法确认";
+                }
+            }
+            catch (Exception error) when (error is ICSharpCode.SharpZipLib.SharpZipBaseException or EndOfStreamException or InvalidDataException)
+            {
+                File.Delete(stage);
+                skipped.Add(current);
+            }
+            cancel.ThrowIfCancellationRequested();
+            if (files.Count == 0) throw new InvalidDataException("未找到可通过长度和 CRC 校验的完整文件。");
+            return new(files, skipped, true);
         }
         catch
         {

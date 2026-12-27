@@ -1,10 +1,13 @@
-using System.Security.Cryptography;
-
 namespace WushiZip.Core;
 
 public static class FileChecksums
 {
-    public static IReadOnlyList<string> Algorithms { get; } = ["SHA-256", "SHA-512", "SHA-1", "MD5", "CRC-32"];
+    private static readonly Lazy<string[]> Ids = new(PortableNative.AlgorithmNames);
+    public static IReadOnlyList<string> Algorithms => Ids.Value.Select(id => id switch
+    {
+        "SHA256" => "SHA-256", "SHA512" => "SHA-512", "SHA384" => "SHA-384",
+        "SHA1" => "SHA-1", "CRC32" => "CRC-32", _ => id
+    }).ToArray();
     private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i =>
     {
         uint value = (uint)i;
@@ -21,29 +24,25 @@ public static class FileChecksums
     public static async Task<string> ComputeAsync(string path, string algorithm, CancellationToken cancel = default)
     {
         await using var file = File.OpenRead(path);
-        return await ComputeAsync(file, algorithm, cancel);
+        return await ComputeAsync(file, algorithm, cancel, Path.GetFileName(path));
     }
 
-    public static async Task<string> ComputeAsync(Stream file, string algorithm, CancellationToken cancel = default)
+    public static async Task<string> ComputeAsync(Stream file, string algorithm, CancellationToken cancel = default, string? fileName = null)
     {
         cancel.ThrowIfCancellationRequested();
-        if (!Algorithms.Contains(algorithm)) throw new ArgumentException("不支持此校验算法。", nameof(algorithm));
-        if (algorithm != "CRC-32")
+        int index = Array.FindIndex(Ids.Value, id => id.Equals(algorithm, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) index = Array.IndexOf(Algorithms.ToArray(), algorithm);
+        if (index < 0) throw new ArgumentException("不支持此校验算法。", nameof(algorithm));
+        if (Ids.Value[index] != "BTIH") return await PortableNative.DigestAsync(file, index, "", -1, cancel);
+        if (string.IsNullOrEmpty(fileName)) throw new ArgumentException("BTIH 需要原始文件名。", nameof(fileName));
+        if (!file.CanSeek)
         {
-            byte[] result = algorithm switch
-            {
-                "SHA-256" => await SHA256.HashDataAsync(file, cancel),
-                "SHA-512" => await SHA512.HashDataAsync(file, cancel),
-                "SHA-1" => await SHA1.HashDataAsync(file, cancel),
-                _ => await MD5.HashDataAsync(file, cancel)
-            };
-            return Convert.ToHexString(result).ToLowerInvariant();
+            await using var copy = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+                FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 131072, FileOptions.DeleteOnClose);
+            await file.CopyToAsync(copy, cancel);
+            copy.Position = 0;
+            return await PortableNative.DigestAsync(copy, index, fileName, copy.Length, cancel);
         }
-        uint crc = uint.MaxValue;
-        byte[] buffer = new byte[128 * 1024];
-        int count;
-        while ((count = await file.ReadAsync(buffer.AsMemory(), cancel).ConfigureAwait(false)) != 0)
-            crc = UpdateCrc(crc, buffer.AsSpan(0, count));
-        return (~crc).ToString("x8");
+        return await PortableNative.DigestAsync(file, index, fileName, file.Length - file.Position, cancel);
     }
 }

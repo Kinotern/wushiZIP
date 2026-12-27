@@ -63,11 +63,11 @@ public static partial class ArchiveService
     }
 
     public static async Task<IReadOnlyList<string>> ExtractGroupAsync(InputGroup group, string destination,
-        IProgress<ArchiveProgress>? progress, CancellationToken token, string? password)
+        IProgress<ArchiveProgress>? progress, CancellationToken token, string? password, int zipPasswordCodePage = ZipPasswordEncoding.Default)
     {
         using var work = new Scratch();
         string source = await JoinGroupAsync(group, work.Folder, token);
-        return await ExtractAsync(source, destination, progress, token, password);
+        return await ExtractAsync(source, destination, progress, token, password, zipPasswordCodePage: zipPasswordCodePage);
     }
 
     private sealed class Scratch : IDisposable
@@ -76,7 +76,7 @@ public static partial class ArchiveService
         public void Dispose() => Directory.Delete(Folder, true);
     }
 
-    private static bool Wrapped(string path) => Path.GetExtension(path).ToLowerInvariant() is ".enc" or ".mp4" or ".exe";
+    private static bool Wrapped(string path) => Path.GetExtension(path).ToLowerInvariant() is ".enc" or ".mp4" or ".exe" or ".lpaq1" or ".mkv";
 
     private static async Task<string> UnwrapAsync(string source, string folder, string? password,
         IProgress<ArchiveProgress>? progress, CancellationToken token)
@@ -85,6 +85,10 @@ public static partial class ArchiveService
         string zip = Path.Combine(folder, "payload.zip");
         switch (Path.GetExtension(source).ToLowerInvariant())
         {
+            case ".lpaq1":
+                string tar = Path.Combine(folder, "payload.tar");
+                await Task.Run(() => new SevenJob(progress, token).Lpaq(source, tar, null), token);
+                return tar;
             case ".enc":
                 await SseContainer.ProcessAsync(source, zip, password ?? "", false, 0, 0, progress, token);
                 return zip;
@@ -92,6 +96,9 @@ public static partial class ArchiveService
                 string seven = Path.Combine(folder, "payload.7z");
                 await ReadSfxAsync(source, seven, token);
                 return seven;
+            case ".mkv":
+                await Matroska.ReadZipAsync(source, zip, token);
+                return zip;
             case ".mp4":
                 if (ApateDecoder.TryInspect(source, out var info) && info!.IsArchive && info.Extension is "zip" or "7z" or "rar" or "enc")
                 {

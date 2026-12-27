@@ -2,10 +2,13 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <DefineConstants>$(DefineConstants);APPLE_ARCHIVES</DefineConstants>
+    <DefineConstants Condition="'$(AppleStatic)' == 'true'">$(DefineConstants);APPLE_STATIC</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../PC/CompressionRules.cs" Link="Shared/CompressionRules.cs" />
     <InternalsVisibleTo Include="WushiZip.Tests" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <PackageReference Include="SharpZipLib" Version="1.4.2" />

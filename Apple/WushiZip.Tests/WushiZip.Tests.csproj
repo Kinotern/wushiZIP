@@ -9,4 +9,15 @@
     <ProjectReference Include="../WushiZip.Core/WushiZip.Core.csproj" />
     <Compile Include="../../PC/AesZipDecoder.cs" Link="AesZipDecoder.cs" />
   </ItemGroup>
+  <Target Name="BuildPortableHost" AfterTargets="Build">
+    <PropertyGroup>
+      <HostPython>python3</HostPython>
+      <HostLibrary>libwzportable.so</HostLibrary>
+      <HostPython Condition="$([MSBuild]::IsOSPlatform('Windows'))">python</HostPython>
+      <HostLibrary Condition="$([MSBuild]::IsOSPlatform('Windows'))">wzportable.dll</HostLibrary>
+      <HostLibrary Condition="$([MSBuild]::IsOSPlatform('OSX'))">libwzportable.dylib</HostLibrary>
+    </PropertyGroup>
+    <Exec Command="$(HostPython) &quot;../../scripts/build/portable.py&quot; host &quot;$(TargetDir)$(HostLibrary)&quot;" />
+    <Exec Command="$(HostPython) &quot;../../tests/portable/checksums.py&quot; &quot;$(TargetDir)$(HostLibrary)&quot;" />
+  </Target>
 </Project>

@@ -1109,7 +1109,13 @@ HRESULT CZipDecoder::Decode(
         else
 #endif
         {
+#ifdef WUSHI_ZIP_BYTES
+          BSTR bytes = *(&password);
+          charPassword.SetFrom((const char *)bytes, SysStringByteLen(bytes));
+          memset(bytes, 0, SysStringByteLen(bytes));
+#else
           UnicodeStringToMultiByte2(charPassword, (LPCOLESTR)password, CP_ACP);
+#endif
         }
         /*
         if (wzAesMode || pkAesMode)

@@ -38,8 +38,9 @@ public static partial class ArchiveService
             string path = NormalizeEntry(name);
             if (path.Length != 0) entries.Add(new(path, directory, directory ? null : size, encrypted));
         }
-        using var file = File.OpenRead(source);
         string name = Path.GetFileName(source).ToLowerInvariant();
+        if (name.EndsWith(".7z") || name.EndsWith(".zipx")) return new SevenJob(null, cancellationToken).Open(source, name.EndsWith(".7z") ? password : null);
+        using var file = File.OpenRead(source);
         if (name.EndsWith(".zip"))
         {
             using var zip = new ZipArchive(file, ZipArchiveMode.Read);
@@ -73,12 +74,20 @@ public static partial class ArchiveService
         _ when name.EndsWith(".tar.lz") || name.EndsWith(".tar.lzip") || name.EndsWith(".tlz") => "lzip",
         _ when name.EndsWith(".tar.zst") || name.EndsWith(".tar.zstd") || name.EndsWith(".tzst") => "zstd",
         _ when name.EndsWith(".tar") => "tar",
+        _ when name.EndsWith(".tar.br") => "brotli",
+        _ when name.EndsWith(".tar.lz4") => "lz4",
+        _ when name.EndsWith(".tar.lz5") => "lz5",
+        _ when name.EndsWith(".tar.liz") => "lizard",
         _ => null
     };
 
     private static Stream OpenDecodedStream(FileStream file, string format) => format switch
     {
         "gzip" => new GZipStream(file, CompressionMode.Decompress, leaveOpen: true),
+        "brotli" => new BrotliStream(file, CompressionMode.Decompress, true),
+        "lz4" => new PortableNative.FrameStream(file, 4),
+        "lz5" => new PortableNative.FrameStream(file, 5),
+        "lizard" => new PortableNative.FrameStream(file, 6),
         "bzip2" => new BZip2Stream(file, SharpCompress.Compressors.CompressionMode.Decompress, true),
         "zstd" => new ZstdSharp.DecompressionStream(file),
         "xz" => new XZStream(file),

@@ -5,7 +5,7 @@ namespace WushiZip;
 public sealed record ArchiveFormat(string Id,string Label,string Extension,string? NativeType,bool Stream=false,bool Password=false)
 { public override string ToString()=>Label; }
 public sealed record CompressionOptions(IReadOnlyList<string> Inputs,string Output,ArchiveFormat Format,
-    string Password="",string Method="LZMA2",int Level=5,string? Cover=null, string Encryption="AES256",bool EncryptNames=true,bool SelfExtract=false,long VolumeSize=0,string Filter="Auto",int? CodecLevel=null,int Threads=0,int DictionaryMB=0,int PasswordCodePage=65001,string Solid="Auto");
+    string Password="",string Method="LZMA2",int Level=5,string? Cover=null, string Encryption="AES256",bool EncryptNames=true,bool SelfExtract=false,long VolumeSize=0,string Filter="Auto",int? CodecLevel=null,int Threads=0,int DictionaryMB=0,int PasswordCodePage=65001,string Solid="Auto",int EncVersion=4);
 public sealed record CompressionResult(bool Success,string? Output,string Message,bool Cancelled=false,IReadOnlyList<string>? Files=null);
 public sealed class CompressionEngine
 {
@@ -36,6 +36,7 @@ public sealed class CompressionEngine
             string method=CompressionCatalog.NormalizeMethod(options.Format,options.Method);if(!CompressionCatalog.Methods(options.Format).Contains(method)&&method!="Default")throw new IOException("压缩算法无效。");
             if(options.Format.Id=="7z")CompressionRules.Validate(method,options.CodecLevel,options.DictionaryMB);else if(options.DictionaryMB!=0||options.CodecLevel.HasValue||options.Solid is not ("" or "Auto"))throw new IOException("字典、编码质量和固实设置适用于 7Z。");
             if(options.Format.Id=="7z")_=CompressionRules.SolidArgument(options.Solid,0);
+            if(options.SelfExtract)CompressionRules.ValidateSfx(method, options.Filter);
             string nativeMethod=options.Format.Id=="7z"?CompressionRules.NativeMethod(method):method;int? quality=options.CodecLevel??CompressionRules.DefaultQuality(method);
             var passwordEncoding=EncodingCatalog.Get(options.PasswordCodePage);
             if(options.Password.Length>0&&options.Format.Id is not ("zip" or "zipx" or "mp4" or "mp4zarchive" or "mkv" or "apate")&&options.PasswordCodePage!=65001)throw new IOException("此格式使用固定的密码表示，请选择 UTF-8；ZIP 与媒体 ZIP 可以更改密码编码。");
@@ -99,9 +100,17 @@ public sealed class CompressionEngine
                 string payload=Path.Combine(work,"payload.tar");if(options.Format.Id=="upx"){if(inputs.Length!=1||!File.Exists(inputs[0]))throw new IOException("UPX 只处理一个 EXE/DLL/ELF 文件。");payload=Path.Combine(work,"input.exe");File.Copy(inputs[0],payload);}else await Pack("tar",payload,staged,"@"+list);
                 Log("正在压缩："+options.Format.Label+"（组件未提供百分比）");await PeaZipBackends.CreateAsync(tools,options.Format.Id,payload,result,method,options.Level,options.Password,options.Encryption,cancellation);
             }else if(options.Format.Id=="enc"){
-                string pf=Path.Combine(tools,"enc","paranoia"),bridge=Path.Combine(tools,"enc","EncBridge.jar"),encrypted=Path.Combine(work,"encrypted");Directory.CreateDirectory(encrypted);
-                Log("ENC 加密",0);var run=await ProcessRunner.RunAsync(Path.Combine(pf,"runtime","bin","java.exe"),new[]{"-XX:-UsePerfData","-Djava.io.tmpdir="+work,"-Xmx1g","-Dfile.encoding=UTF-8","-Djava.awt.headless=true","-Djava.library.path="+Path.Combine(pf,"app"),"-cp",bridge+Path.PathSeparator+Path.Combine(pf,"app","pfte.jar"),"EncBridge","encrypt",staged,encrypted},Path.Combine(pf,"app"),cancellation,Convert.ToBase64String(Encoding.UTF8.GetBytes(options.Password)),value=>Log("ENC 加密…",value));
-                var generated=Directory.GetFiles(encrypted,"*.enc");if(run.Code!=0||generated.Length!=1)throw new IOException("ENC 加密失败："+run.Error.Trim());File.Move(generated[0],result);
+                if (options.EncVersion is not (3 or 4)) throw new IOException("ENC 版本应为 SSE v3 或 v4。");
+                string zip = Path.Combine(work, "payload.zip");
+                await Pack("zip", zip, staged, "@" + list);
+                string enc = Path.Combine(tools, "enc");
+                string cp = Path.Combine(enc, "ZipEncoder.jar") + Path.PathSeparator + Path.Combine(enc, "enc-core.jar");
+                int algorithm = CompressionCatalog.Encryption(options.Format).ToList().IndexOf(options.Encryption);
+                Log("ENC 加密");
+                var run = await ProcessRunner.RunAsync(Path.Combine(enc, "paranoia", "runtime", "bin", "java.exe"),
+                    new[] { "-XX:-UsePerfData", "-Xmx1g", "-cp", cp, "PortableEnc", "encrypt", zip, result, options.EncVersion.ToString(), algorithm.ToString() },
+                    work, cancellation, Convert.ToBase64String(Encoding.UTF8.GetBytes(options.Password)));
+                if (run.Code != 0 || !File.Exists(result)) throw new IOException("ENC 加密失败：" + run.Error.Trim());
             }else if(options.Format.Id is "mp4" or "mp4zarchive" or "mkv" or "apate"){
                 string zip=Path.Combine(work,"payload.zip");await Pack("zip",zip,staged,"@"+list,true);
                 Log("正在写入媒体容器…");

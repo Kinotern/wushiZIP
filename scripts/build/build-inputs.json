@@ -12,7 +12,7 @@
       "path": "android/android/deps/commons-compress-1.21.jar",
       "source": "安卓/android/deps/commons-compress-1.21.jar",
       "sha256": "6aecfd5459728a595601cfa07258d131972ffc39b492eb48bdd596577a2f244a",
-      "profiles": []
+      "profiles": ["android"]
     },
     {
       "path": "android/android/deps/ecj-3.38.0.jar",
@@ -113,9 +113,7 @@
       "path": "android/android/project/libs/compress-extra.jar",
       "source": "安卓/android/project/libs/compress-extra.jar",
       "sha256": "31b472046162a8c60bb6290f05098908ce1947e6324cec61ef0c99c9df72beda",
-      "profiles": [
-        "android"
-      ]
+      "profiles": []
     },
     {
       "path": "android/android/project/libs/enc-core.jar",

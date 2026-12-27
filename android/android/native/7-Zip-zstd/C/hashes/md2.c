@@ -103,7 +103,7 @@ MD2_Update (struct md2 *m, const void *v, size_t len)
 	if (idx) {
 	    memcpy(m->data + idx, p, 16 - idx);
 	    calc(m, m->data);
-	    p += 16;
+	    p += 16 - idx;
 	    len -= 16 - idx;
 	}
 	while (len >= 16) {

@@ -20,11 +20,30 @@
     <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\WushiZip.Core\WushiZip.Core.csproj" GlobalPropertiesToRemove="TargetFrameworks;RuntimeIdentifier;SelfContained" />
+    <ProjectReference Include="..\WushiZip.Core\WushiZip.Core.csproj" GlobalPropertiesToRemove="TargetFrameworks;RuntimeIdentifier;SelfContained" AdditionalProperties="AppleStatic=true" />
+    <NativeReference Include="$(AppleBuildCacheRoot)native/$(RuntimeIdentifier)/libwzportable.a" Condition="$([MSBuild]::IsOSPlatform('OSX')) and '$(RuntimeIdentifier)' != ''">
+      <Kind>Static</Kind>
+      <IsCxx>true</IsCxx>
+      <LinkerFlags>-lc++</LinkerFlags>
+      <ForceLoad>true</ForceLoad>
+    </NativeReference>
   </ItemGroup>
   <ItemGroup>
     <MauiIcon Include="Resources\AppIcon\appicon.png" />
     <MauiAsset Include="../../android/android/project/assets/media/cover.mp4" LogicalName="cover.mp4" />
+    <MauiAsset Include="../../android/android/project/assets/media/cover.mkv" LogicalName="cover.mkv" />
+    <MauiAsset Include="../../PC/third_party/RHash/COPYING" LogicalName="licenses/RHash.txt" />
+    <MauiAsset Include="../WushiZip.Core/BouncyCastle.LICENSE.md" LogicalName="licenses/BouncyCastle.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/DOC/License.txt" LogicalName="licenses/7-Zip.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/COPYING" LogicalName="licenses/7-Zip-ZS.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/C/lz4/LICENSE" LogicalName="licenses/lz4.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/C/lz5/LICENSE" LogicalName="licenses/lz5.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/C/lizard/LICENSE" LogicalName="licenses/lizard.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/C/brotli/LICENSE" LogicalName="licenses/brotli.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/C/zstd/LICENSE" LogicalName="licenses/zstd.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/C/zstdmt/LICENSE" LogicalName="licenses/zstdmt.txt" />
+    <MauiAsset Include="../../android/android/native/7-Zip-zstd/C/fast-lzma2/LICENSE" LogicalName="licenses/fast-lzma2.txt" />
+    <MauiAsset Include="../../third-party/PeaZip/peazip-11.5.0.src/res/share/copying/third-parties/lpaq COPYING.txt" LogicalName="licenses/LPAQ.txt" />
     <MauiAsset Include="../../android/android/project/assets/media/7z.sfx" LogicalName="7z.sfx" />
     <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#F5F6FF" BaseSize="128,128" />
   </ItemGroup>

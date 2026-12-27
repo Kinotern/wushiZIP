@@ -11,7 +11,13 @@ public final class ArchiveCatalog {
     private static boolean special(Map<String,String> fields){if(fields.containsKey("Symbolic Link")||fields.containsKey("Hard Link"))return true;for(String word:fields.getOrDefault("Attributes","").split("\\s+"))if(word.length()>=10&&"lbcps".indexOf(word.charAt(0))>=0)return true;return false;}
     public static final class Entry {
         public final String path; public final boolean directory,encrypted,link; public final long size;
-        public Entry(String path,boolean directory,long size,boolean encrypted,boolean link){this.path=path;this.directory=directory;this.size=size;this.encrypted=encrypted;this.link=link;}
+        final long offset, archiveSize, modified;
+        public Entry(String path,boolean directory,long size,boolean encrypted,boolean link){this(path,directory,size,encrypted,link,-1,-1,-1);}
+        Entry(String path,boolean directory,long size,long offset,long archiveSize,long modified){this(path,directory,size,false,false,offset,archiveSize,modified);}
+        private Entry(String path,boolean directory,long size,boolean encrypted,boolean link,long offset,long archiveSize,long modified){
+            this.path=path;this.directory=directory;this.size=size;this.encrypted=encrypted;this.link=link;
+            this.offset=offset;this.archiveSize=archiveSize;this.modified=modified;
+        }
         public String name(){int slash=path.lastIndexOf('/');return path.substring(slash+1);}
     }
     public static String safe(String path)throws IOException{
@@ -21,6 +27,10 @@ public final class ArchiveCatalog {
         while(normalized.endsWith("/"))normalized=normalized.substring(0,normalized.length()-1);return normalized;
     }
     public static List<Entry> list(String tool,File archive,String password,BooleanSupplier stop)throws Exception{
+        if (archive.getName().toLowerCase(Locale.ROOT).endsWith(".tar")) {
+            List<Entry> index = TarIndex.read(archive, stop);
+            if (index != null) return index;
+        }
         Process process=new ProcessBuilder(tool,"l","-slt","-ba","-sccUTF-8","-p"+password,"--",archive.getAbsolutePath()).redirectErrorStream(true).start();process.getOutputStream().close();
         List<Entry> entries=new ArrayList<>();Exception[] failure=new Exception[1];
         Thread reader=new Thread(()->{try(BufferedReader input=new BufferedReader(new InputStreamReader(process.getInputStream(),StandardCharsets.UTF_8))){Map<String,String> fields=new HashMap<>();String line;while((line=input.readLine())!=null){if(line.length()>32768)throw new IOException("归档条目名称过长");if(line.isEmpty()){add(entries,fields);continue;}int at=line.indexOf(" = ");if(at>0&&fields.size()<100)fields.put(line.substring(0,at),line.substring(at+3));}add(entries,fields);}catch(Exception error){failure[0]=error;process.destroyForcibly();}},"archive-catalog");reader.start();
@@ -32,6 +42,16 @@ public final class ArchiveCatalog {
     }
     public static File extract(String tool,File archive,List<Entry> entries,List<Entry> chosen,String password,File parent,BooleanSupplier stop)throws Exception{
         if(chosen.isEmpty())throw new IOException("请先选择条目");
+        if (!entries.isEmpty() && entries.get(0).offset >= 0) {
+            File folder = new File(parent,"归档选择-"+UUID.randomUUID());
+            if (!folder.mkdirs()) throw new IOException("无法创建输出目录");
+            boolean complete=false;
+            try {
+                TarIndex.export(archive, folder, entries, chosen, stop);
+                complete=true;
+                return folder;
+            } finally { if (!complete) ArchiveEngine.remove(folder); }
+        }
         for(Entry item:chosen){safe(item.path);for(Entry other:entries)if((other.path.equals(item.path)||other.path.startsWith(item.path+"/"))&&other.link)throw new IOException("所选内容包含链接，已拒绝按需提取");}
         File output=new File(parent,"归档选择-"+UUID.randomUUID());if(!output.mkdirs())throw new IOException("无法创建输出目录");
         File list=File.createTempFile("entries-",".txt",parent);boolean success=false;

@@ -622,8 +622,23 @@ public sealed class Engine
         string pf = options.Settings.ParanoiaDirectory;
         if (!File.Exists(Path.Combine(pf, "app", "pfte.jar")) && Directory.Exists(Settings.BundledParanoia)) pf = Settings.BundledParanoia;
         string jar = Path.Combine(pf, "app", "pfte.jar"), java = Path.Combine(pf, "runtime", "bin", "java.exe"), bridge = Path.Combine(tools, "enc", "EncBridge.jar");
-        if (!File.Exists(jar) || !File.Exists(java)) throw new IOException("找不到 Paranoia 解密组件，请在“ENC 组件”中选择 Paranoia File & Text Encryption 安装目录。");
-        if (!File.Exists(bridge)) throw new IOException("ENC 桥接组件缺失，请保留 tools 文件夹。");
+        if (!File.Exists(jar) || !File.Exists(java) || !File.Exists(bridge))
+        {
+            var credentials = companion ? companionPasswords : inputPasswords;
+            string? key = new[] { credentials?.EncPassword, credentials?.UnifiedPassword, options.EncPassword }
+                .Concat(options.Passwords).FirstOrDefault(value => !string.IsNullOrEmpty(value));
+            if (key == null) throw new IOException("请输入此文件的 ENC 密码或统一密码。");
+            string enc = Path.Combine(tools, "enc"), folder = TempDirectory("enc");
+            string cp = Path.Combine(enc, "ZipEncoder.jar") + Path.PathSeparator + Path.Combine(enc, "enc-core.jar");
+            var decoded = await Run(Path.Combine(enc, "paranoia", "runtime", "bin", "java.exe"),
+                ["-XX:-UsePerfData", "-Xmx1g", "-cp", cp, "PortableEnc", "decrypt", file, folder],
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(key)), cwd: folder);
+            string zip = Path.Combine(folder, "payload.zip");
+            if (decoded.Code != 0 || !File.Exists(zip)) throw new IOException("ENC 解密失败：请检查密码、文件完整性及版本。");
+            await ExtractArchive(zip, output);
+            VerifiedWithPolicy(key, 0, credentials, !companion);
+            return;
+        }
         Log("ENC 解密：" + Path.GetFileName(file));
         string? last = null;
         foreach (string password in PasswordsFor(companion?companionPasswords:inputPasswords,true))
@@ -687,7 +702,13 @@ public sealed class Engine
     {
         Log("提取 MKV 隐写附件：" + Path.GetFileName(file));
         string merge = Path.Combine(tools,"mkv","mkvmerge.exe"), extract = Path.Combine(tools,"mkv","mkvextract.exe");
-        if (!File.Exists(merge) || !File.Exists(extract)) throw new IOException("MKVToolNix 组件缺失。");
+        if (!File.Exists(merge) || !File.Exists(extract))
+        {
+            string zip = Path.Combine(TempDirectory("mkv"), "payload.zip");
+            await Core.Matroska.ReadZipAsync(file, zip, cancel);
+            await ExtractLayer(zip, output);
+            return;
+        }
         var identify = await Run(merge,["-J",file]);
         if (identify.Code > 1) throw new IOException("无法读取 MKV 文件。");
         using var json = JsonDocument.Parse(identify.Output);

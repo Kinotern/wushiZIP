@@ -88,6 +88,15 @@ public partial class MainWindow : Window
     private void ChooseParanoia(object sender,RoutedEventArgs e)
     {
         if(busy)return;
+        string enc = Path.Combine(AppContext.BaseDirectory, "tools", "enc");
+        if (!File.Exists(Path.Combine(enc, "EncBridge.jar")))
+        {
+            bool ready = File.Exists(Path.Combine(enc, "ZipEncoder.jar")) && File.Exists(Path.Combine(enc, "enc-core.jar"))
+                && File.Exists(Path.Combine(enc, "paranoia", "runtime", "bin", "java.exe"));
+            MessageBox.Show(this, ready ? "已内置 ENC 组件，支持 SSE v3、v4 和 10 种算法。直接填写密码即可，无需另装 Paranoia。"
+                : "内置 ENC 组件不完整，请使用完整安装程序修复。", "ENC 组件");
+            return;
+        }
         var dialog=new OpenFolderDialog { Title="选择 Paranoia File & Text Encryption 安装目录（包含 app 和 runtime）",InitialDirectory=Directory.Exists(settings.ParanoiaDirectory)?settings.ParanoiaDirectory:"" };
         if(dialog.ShowDialog(this)!=true)return;
         if(!File.Exists(Path.Combine(dialog.FolderName,"app","pfte.jar")) || !File.Exists(Path.Combine(dialog.FolderName,"runtime","bin","java.exe"))) { MessageBox.Show(this,"此目录缺少 app\\pfte.jar 或 runtime\\bin\\java.exe，请选择完整的 Paranoia 安装目录。","ENC 组件");return; }

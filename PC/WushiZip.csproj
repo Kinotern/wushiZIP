@@ -17,6 +17,11 @@
     <WushiZipToolsDir Condition="'$(WushiZipToolsDir)' == ''">$(MSBuildThisFileDirectory)..\..\PC\tools</WushiZipToolsDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Apple/WushiZip.Core/Matroska.cs" Link="Shared/Matroska.cs" />
+    <Content Include="$(WushiZipToolsDir)\media\**\*" Link="tools\media\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="$(WushiZipToolsDir)\peazip\**\*" Link="tools\peazip\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <ItemGroup>
     <Content Include="$(WushiZipToolsDir)\hatchzip\**\*" Link="tools\hatchzip\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="$(WushiZipToolsDir)\ratarmount\**\*" Exclude="$(WushiZipToolsDir)\ratarmount\**\__pycache__\**;$(WushiZipToolsDir)\ratarmount\ratarmount_bridge.py" Link="tools\ratarmount\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="ratarmount_bridge.py" Link="tools\ratarmount\ratarmount_bridge.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />

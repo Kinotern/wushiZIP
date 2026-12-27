@@ -27,9 +27,34 @@ static byte[] MakeZip(params (string Path, string Data)[] entries)
     return bytes.ToArray();
 }
 
+if (args is ["--export", string exportRoot]) Directory.CreateDirectory(exportRoot);
 string root = Directory.CreateTempSubdirectory("wushizip-apple-").FullName;
 try
 {
+    (int Page, string Key)[] encodings = [(65001, "中文テスト42"), (936, "密码42"), (54936, "密码🎫42"), (932, "テスト42"), (950, "密碼42"), (1200, "中文A42"), (1201, "中文A42"), (12000, "中文🎫42"), (12001, "中文🎫42"), (51949, "한글42"), (1252, "café42"), (437, "café42"), (28591, "café42")];
+    if (args is ["--reverse", string reverse])
+    {
+        foreach (var (page, key) in encodings)
+        {
+            var restoredZip = await ArchiveService.ExtractAsync(Path.Combine(reverse, $"cp-{page}.zip"),
+                Path.Combine(root, $"cp-{page}"), password: key, zipPasswordCodePage: page);
+            Check(File.ReadAllText(restoredZip.Single()) == "ZIP-42", $"Java ZIP to Apple CP{page}");
+        }
+        foreach (string name in new[] { "android.mkv", "pc.mkv" })
+        {
+            string video = Path.Combine(reverse, name);
+            var entries = await ArchiveService.ListAsync(video, null);
+            var output = await ArchiveService.ExtractAsync(video, Path.Combine(root, name));
+            Check(entries.Single().Path == "互通.txt" && File.ReadAllText(output.Single()) == "MKV-42", "external " + name);
+        }
+        string lpaq = Path.Combine(reverse, "reference.tar.lpaq1");
+        if (File.Exists(lpaq))
+        {
+            var external = await ArchiveService.ExtractAsync(lpaq, Path.Combine(root, "external"), selection: p => p == "输入.txt");
+            Check(File.ReadAllText(external.Single()) == string.Concat(Enumerable.Repeat("文件归档テスト", 8192)), "original LPAQ1 to Apple");
+        }
+        return;
+    }
     if (args is ["--enc", string folder])
     {
         string zip = Path.Combine(folder, "input.zip");
@@ -49,6 +74,18 @@ try
         return;
     }
     using var sample = new MemoryStream("123456789"u8.ToArray());
+    Check(FileChecksums.Algorithms.Distinct().Count() == 54, "Windows checksum catalog");
+    foreach (var method in FileChecksums.Algorithms)
+    {
+        using var empty = new MemoryStream();
+        string digest = await FileChecksums.ComputeAsync(empty, method, fileName: "样例🎫.bin");
+        if (digest.Length == 0 || !digest.All(Uri.IsHexDigit)) throw new Exception(method);
+    }
+    string bit = await FileChecksums.ComputeAsync(sample, "BTIH", fileName: "样例🎫.bin");
+    sample.Position = 0;
+    Check(bit != await FileChecksums.ComputeAsync(sample, "BTIH", fileName: "样例.bin"), "BTIH uses original UTF-8 name");
+    sample.Position = 0;
+    await Expect<OperationCanceledException>(() => FileChecksums.ComputeAsync(sample, "SHA256", new CancellationToken(true)));
     Check(await FileChecksums.ComputeAsync(sample, "CRC-32") == "cbf43926" && sample.CanRead, "stream CRC32 and ownership");
     sample.Position = 0;
     Check(await FileChecksums.ComputeAsync(sample, "SHA-256") == "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225", "stream SHA256");
@@ -92,6 +129,13 @@ try
     await Expect<OperationCanceledException>(() => ZipJobs.RecoverAsync(damaged, recovery, new StopOnProgress(cancel), cancel.Token));
     Check(Directory.GetDirectories(recovery).Length == 1 && Directory.GetFiles(recovery, "*", SearchOption.AllDirectories).Length == 3 && result.Files.All(File.Exists), "cancel removes only the new recovery output");
     Check(File.ReadAllBytes(source).SequenceEqual(bytes), "original archive unchanged");
+    int endOfRecords = bytes.AsSpan().IndexOf("PK\x01\x02"u8);
+    using var noDirectory = new MemoryStream(bytes[..endOfRecords]);
+    var salvage = await ZipJobs.RecoverAsync(noDirectory, recovery, null, default);
+    Check(salvage.FromLocalHeaders && salvage.Files.Count == 4 && File.ReadAllText(salvage.Files[0]) == "first", "ZIP missing central directory");
+    using var partial = new MemoryStream(bytes[..(endOfRecords - 3)]);
+    var recoveredPrefix = await ZipJobs.RecoverAsync(partial, recovery, null, default);
+    Check(recoveredPrefix.Files.Count == 3 && !Directory.EnumerateFiles(recovery, "*.tmp", SearchOption.AllDirectories).Any(), "truncated local entry not published");
 
     string cache = Path.Combine(root, "cache");
     string release = Path.Combine(root, "released");
@@ -122,7 +166,16 @@ try
         await using var deflated = File.OpenRead(Path.Combine(samples, "deflate.zip"));
         using var cacheCopy = await ImportedFile.CopyAsync(deflated, "deflate.zip", cache, default);
         var released = await cacheCopy.ExtractAndReleaseAsync(release, null, default);
-        Check(released.Count == 2 && released.All(path => File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(Path.GetFileName(path)))), "7-Zip Deflate reverse extraction");
+        using var reference = ZipFile.OpenRead(Path.Combine(samples, "deflate.zip"));
+        var expected = reference.Entries.ToDictionary(entry => entry.Name, entry =>
+        {
+            using var stream = entry.Open();
+            using var contents = new MemoryStream();
+            stream.CopyTo(contents);
+            return contents.ToArray();
+        });
+        Check(released.Count == 2 && released.All(path => expected.Remove(Path.GetFileName(path), out var value)
+            && File.ReadAllBytes(path).SequenceEqual(value)) && expected.Count == 0, "7-Zip Deflate reverse extraction");
     }
     File.WriteAllText(data, string.Concat(Enumerable.Repeat("文件归档テスト", 8192)));
     foreach (ArchiveKind kind in Enum.GetValues<ArchiveKind>().Where(kind => kind <= ArchiveKind.Zstd))
@@ -141,6 +194,14 @@ try
             batchView.Select("例.zip", true);
             var selected = await ArchiveService.ExtractAsync(batch, Path.Combine(root, "batch-" + kind), selection: batchView.CaptureSelection());
             Check(File.ReadAllBytes(selected.Single()).SequenceEqual(bytes), kind + " skip first and export second file");
+            if (kind == ArchiveKind.Tar)
+            {
+                var index = await ArchiveService.TarIndex.OpenAsync(batch, default);
+                var indexedFiles = await index.ExportAsync(Path.Combine(root, "indexed"), batchView.CaptureSelection(), null, default);
+                Check(index.Items.Count == 2 && File.ReadAllBytes(indexedFiles.Single()).SequenceEqual(bytes), "PAX TAR indexed selection");
+                File.WriteAllBytes(batch, []);
+                await Expect<IOException>(() => index.ExportAsync(Path.Combine(root,"changed"), _ => true, null, default));
+            }
         }
         else
         {
@@ -152,24 +213,151 @@ try
             Check(new FileInfo(emptyPath).Length > 0 && new FileInfo(emptyResult.Single()).Length == 0, kind + " empty file");
         }
     }
+    await Task.WhenAll(Enumerable.Range(0, 3).Select(async index =>
+    {
+        string lpaq = Path.Combine(root, $"task-{index}.tar.lpaq1");
+        await ArchiveService.CreatePackageAsync([data, source], lpaq, new(ArchiveKind.TarLpaq1, LpaqLevel: index));
+        var files = await ArchiveService.ExtractAsync(lpaq, lpaq + "-out");
+        Check(files.Count == 2 && File.ReadAllBytes(files.Single(p => p.EndsWith(".txt"))).SequenceEqual(File.ReadAllBytes(data)),
+            "concurrent LPAQ1 task " + index);
+        if (args is ["--export", string output]) File.Copy(lpaq, Path.Combine(output, Path.GetFileName(lpaq)), true);
+        using (var trunc = File.OpenWrite(lpaq)) trunc.SetLength(trunc.Length - 2);
+        await Expect<InvalidDataException>(() => ArchiveService.ListAsync(lpaq, null));
+    }));
     string assets = Path.GetFullPath("../android/android/project/assets/media");
+    var big = new byte[2 * 1024 * 1024 + 17];
+    new Random(4).NextBytes(big.AsSpan(0, 1024 * 1024));
+    string bigFile = Path.Combine(root, "多块.bin");
+    File.WriteAllBytes(bigFile, big);
+    foreach (var kind in new[] { ArchiveKind.ZipX, ArchiveKind.SevenZip })
+    {
+        string changing = Path.Combine(root, "changing-" + kind + ".bin");
+        File.WriteAllBytes(changing, big);
+        string package = changing + ArchiveService.Extension(kind);
+        await Expect<IOException>(() => ArchiveService.CreatePackageAsync([bigFile, changing], package,
+            new(kind, Threads: 1), new ChangeOnce(changing)));
+        Check(!File.Exists(package), kind + " source change cancels publication");
+        await ArchiveService.CreatePackageAsync([bigFile], package, new(kind));
+        using var stopRead = new CancellationTokenSource();
+        string destination = package + "-out";
+        await Expect<OperationCanceledException>(() => ArchiveService.ExtractAsync(package, destination, new StopOnProgress(stopRead), stopRead.Token));
+        Check(!Directory.EnumerateFileSystemEntries(destination).Any(), kind + " cancel cleans partial file");
+        string link = package + "-link";
+        Directory.CreateSymbolicLink(link, destination);
+        await Expect<IOException>(() => ArchiveService.ExtractAsync(package, link));
+        Check(!Directory.EnumerateFileSystemEntries(destination).Any(), kind + " rejects linked output");
+    }
+    string unsafePackage = Path.Combine(root, "unsafe.zipx");
+    File.WriteAllBytes(unsafePackage, MakeZip(("ok.txt", "first"), ("../outside.txt", "bad")));
+    string unsafeOut = unsafePackage + "-out";
+    await Expect<IOException>(() => ArchiveService.ExtractAsync(unsafePackage, unsafeOut));
+    using (var archive = new ZipArchive(File.Create(unsafePackage), ZipArchiveMode.Create))
+        archive.CreateEntry("link").ExternalAttributes = unchecked((int)0xa1ff0000);
+    await Expect<IOException>(() => ArchiveService.ExtractAsync(unsafePackage, unsafeOut));
+    Check(!File.Exists(Path.Combine(root, "outside.txt")) && !Directory.EnumerateFileSystemEntries(unsafeOut).Any(), "reject ZIP traversal and links before writing");
+    foreach (var codec in new[] { ArchiveKind.Lz4, ArchiveKind.Lz5, ArchiveKind.Lizard, ArchiveKind.Brotli })
+    {
+        string package = Path.Combine(root, "frames" + ArchiveService.Extension(codec));
+        await ArchiveService.CreateAsync([bigFile], package, codec);
+        if (args is ["--export", string folderOut]) File.Copy(package, Path.Combine(folderOut, Path.GetFileName(package)), true);
+        var decodedFrames = await ArchiveService.ExtractAsync(package, Path.Combine(root, codec + "-frames"));
+        Check(File.ReadAllBytes(decodedFrames.Single()).SequenceEqual(big), codec + " multi-block stream");
+        if (codec == ArchiveKind.Brotli) continue;
+        using (var trunc = File.OpenWrite(package)) trunc.SetLength(trunc.Length - 1);
+        await Expect<InvalidDataException>(() => ArchiveService.ExtractAsync(package, Path.Combine(root, codec + "-truncated")));
+    }
+    foreach (var (page, key) in encodings)
+    {
+        string packed = Path.Combine(root, $"cp-{page}.zip");
+        await ArchiveService.CreatePackageAsync([data], packed, new(ArchiveKind.Zip, Password: key, ZipPasswordCodePage: page));
+        var decodedZip = await ArchiveService.ExtractAsync(packed, packed + "-out", password: key, zipPasswordCodePage: page);
+        Check(File.ReadAllBytes(decodedZip.Single()).SequenceEqual(File.ReadAllBytes(data)), $"ZIP CP{page}");
+        if (args is ["--export", string to]) File.Copy(packed, Path.Combine(to, Path.GetFileName(packed)), true);
+    }
+    await Expect<IOException>(() => ArchiveService.CreatePackageAsync([data], Path.Combine(root, "invalid-encoding.zip"),
+        new(ArchiveKind.Zip, Password: "🎫", ZipPasswordCodePage: 932)));
+    foreach (var kind in new[] { ArchiveKind.Mp4, ArchiveKind.Mp4ZArchiver, ArchiveKind.Apate, ArchiveKind.Mkv, ArchiveKind.ZipX })
+    {
+        string package = Path.Combine(root, "encoded-" + kind + ArchiveService.Extension(kind));
+        var settings = new PackageOptions(kind, Password: "テスト42", ZipCodec: ZipMethod.ZSTD, ZipPasswordCodePage: 932,
+            VolumeSize: 8192, Cover: Path.Combine(assets, kind == ArchiveKind.Mkv ? "cover.mkv" : "cover.mp4"));
+        var pieces = await ArchiveService.CreatePackageAsync([bigFile], package, settings);
+        var volume = ArchiveService.GroupInputs(pieces.Reverse()).Single();
+        var decodedSplit = await ArchiveService.ExtractGroupAsync(volume, package + "-out", null, default, settings.Password, 932);
+        Check(pieces.Count > 1 && File.ReadAllBytes(decodedSplit.Single()).SequenceEqual(big), "Shift_JIS split " + kind);
+    }
+    foreach (var method in Enum.GetValues<ZipMethod>())
+    {
+        string encPath = Path.Combine(root, method + ".enc");
+        var encOptions = new PackageOptions(ArchiveKind.Enc, Password: "测试テスト42", ZipCodec: method,
+            EncAlgorithm: (int)method % 2 == 0 ? 8 : 9, EncVersion: (int)method < 4 ? 3 : 4);
+        await ArchiveService.CreatePackageAsync([bigFile], encPath, encOptions);
+        var encFiles = await ArchiveService.ExtractAsync(encPath, encPath + "-out", password: encOptions.Password);
+        Check(File.ReadAllBytes(encFiles.Single()).SequenceEqual(big), "ENC inner " + method);
+        if (args is ["--export", string encDir]) File.Copy(encPath, Path.Combine(encDir, "inner-" + method + ".enc"), true);
+        string package = Path.Combine(root, method + ".zipx");
+        var settings = new PackageOptions(ArchiveKind.ZipX, Password: "样例テスト42", ZipCodec: method);
+        await ArchiveService.CreatePackageAsync([bigFile, data], package, settings);
+        if (args is ["--export", string directory]) File.Copy(package, Path.Combine(directory, Path.GetFileName(package)), true);
+        var list = await ArchiveService.ListAsync(package, null);
+        var unpacked = await ArchiveService.ExtractAsync(package, Path.Combine(root, method + "-zipx"), password: settings.Password);
+        Check(list.Count == 2 && list.All(x => x.Encrypted) && unpacked.Count == 2 &&
+            File.ReadAllBytes(unpacked.Single(p => p.EndsWith(".bin"))).SequenceEqual(big) &&
+            File.ReadAllBytes(unpacked.Single(p => p.EndsWith(".txt"))).SequenceEqual(File.ReadAllBytes(data)),
+            method + " UTF-8 AES ZIPX");
+    }
+    foreach (var method in Enum.GetValues<SevenMethod>())
+    {
+        string package = Path.Combine(root, method + ".7z");
+        var settings = new PackageOptions(ArchiveKind.SevenZip, CompressionLevel.Fastest, "样例42", Method: method);
+        await ArchiveService.CreatePackageAsync([bigFile, data], package, settings);
+        if (args is ["--export", string export]) File.Copy(package, Path.Combine(export, method + ".7z"), true);
+        var unpacked = await ArchiveService.ExtractAsync(package, Path.Combine(root, method + "-out"), password: settings.Password);
+        Check(unpacked.Count == 2 && File.ReadAllBytes(unpacked.Single(p => p.EndsWith(".bin"))).SequenceEqual(big),
+            method + " encrypted multi-block 7Z");
+    }
+    foreach (var encryption in ArchiveService.SevenEncryption)
+    {
+        string archive = Path.Combine(root, "advanced-" + encryption + ".7z");
+        var options = new PackageOptions(ArchiveKind.SevenZip, Password: "样例42", Method: SevenMethod.LZMA2,
+            Solid: "20%", Threads: 1, DictionaryMiB: 2, Quality: 3, Encryption: encryption, EncryptNames: false);
+        await ArchiveService.CreatePackageAsync([data, bigFile], archive, options);
+        if (args is ["--export", string exports]) File.Copy(archive, Path.Combine(exports, Path.GetFileName(archive)), true);
+        var visible = await ArchiveService.ListAsync(archive, null);
+        string target = Path.Combine(root, encryption + "-out");
+        var extracted = await ArchiveService.ExtractAsync(archive, target, password: options.Password,
+            selection: path => path == Path.GetFileName(bigFile));
+        Check(visible.Count == 2 && visible.All(entry => entry.Encrypted) && extracted.Count == 1 &&
+            File.ReadAllBytes(extracted.Single()).SequenceEqual(big), encryption + " visible header, custom dictionary and selective 7Z");
+        string wrong = Path.Combine(root, encryption + "-wrong");
+        await Expect<IOException>(() => ArchiveService.ExtractAsync(archive, wrong, password: "wrong"));
+        Check(!Directory.EnumerateFiles(wrong).Any(), encryption + " failed extraction leaves no files");
+    }
     string originalFile = Path.Combine(root, "测试テスト.txt");
     byte[] content = new byte[18070];
     new Random(17).NextBytes(content);
     File.WriteAllBytes(originalFile, content);
-    var formats = new[] { ArchiveKind.SevenZip, ArchiveKind.Enc, ArchiveKind.Zip, ArchiveKind.Mp4, ArchiveKind.Mp4ZArchiver, ArchiveKind.Apate, ArchiveKind.Sfx };
+    var formats = new[] { ArchiveKind.SevenZip, ArchiveKind.Enc, ArchiveKind.Zip, ArchiveKind.Mp4, ArchiveKind.Mp4ZArchiver, ArchiveKind.Apate, ArchiveKind.Mkv, ArchiveKind.Sfx };
     foreach (var format in formats)
     {
         string name = format + ArchiveService.Extension(format);
         string password = ArchiveService.CanEncrypt(format) ? "测试テスト42" : "";
         string path = Path.Combine(root, name);
         await using var stub = format == ArchiveKind.Sfx ? File.OpenRead(Path.Combine(assets, "7z.sfx")) : null;
-        var options = new PackageOptions(format, Password: password, Cover: Path.Combine(assets, "cover.mp4"), SfxModule: stub);
+        var options = new PackageOptions(format, Password: password, Cover: Path.Combine(assets, format == ArchiveKind.Mkv ? "cover.mkv" : "cover.mp4"), SfxModule: stub,
+            ZipCodec: ArchiveService.IsVideo(format) ? ZipMethod.ZSTD : ZipMethod.Deflate);
         await ArchiveService.CreatePackageAsync([originalFile, source], path, options);
         var catalog = new ArchiveBrowser(await ArchiveService.ListAsync(path, password));
         catalog.Select(Path.GetFileName(originalFile), true);
         var decoded = await ArchiveService.ExtractAsync(path, Path.Combine(root, "opened-" + format), password: password, selection: catalog.CaptureSelection());
         Check(catalog.Count == 2 && File.ReadAllBytes(decoded.Single()).SequenceEqual(content), format + " browse and extract");
+        if (format == ArchiveKind.Mkv)
+        {
+            var truncated = Path.Combine(root, "partial.mkv");
+            File.WriteAllBytes(truncated, File.ReadAllBytes(path)[..^1]);
+            await Expect<InvalidDataException>(() => ArchiveService.ListAsync(truncated, null));
+            await Expect<IOException>(() => ArchiveService.ListAsync(options.Cover!, null));
+        }
         if (format == ArchiveKind.Zip)
         {
             string pcOut = Path.Combine(root, "pc-aes");
@@ -197,6 +385,15 @@ try
         }
         if (args is ["--export", string destination]) File.Copy(path, Path.Combine(destination, name), overwrite: true);
     }
+    foreach (string filter in WushiZip.CompressionRules.Filters.Skip(1))
+    {
+        string archive = Path.Combine(root, "filter-" + filter + ".7z");
+        var options = new PackageOptions(ArchiveKind.SevenZip, Filter: filter, Threads: 1, DictionaryMiB: 1);
+        await ArchiveService.CreatePackageAsync([originalFile], archive, options);
+        var filtered = await ArchiveService.ExtractAsync(archive, archive + "-out");
+        Check(File.ReadAllBytes(filtered.Single()).SequenceEqual(content), "7Z filter " + filter);
+        if (args is ["--export", string dir]) File.Copy(archive, Path.Combine(dir, Path.GetFileName(archive)), true);
+    }
     string multi = Path.Combine(root, "multi.enc");
     var parts = await ArchiveService.CreatePackageAsync([originalFile], multi, new(ArchiveKind.Enc, Password: "测试", VolumeSize: 4096));
     var joined = ArchiveService.GroupInputs(parts.Reverse()).Single();
@@ -210,8 +407,33 @@ try
     await Expect<IOException>(() => Task.FromResult(joined.ResolvePassword(overrides, null, null)));
     var picker = parts.ToDictionary(p => Path.GetFileName(p));
     using (var imported = await ImportedFile.CopyGroupAsync(picker.Keys.Reverse(), key => Task.FromResult<Stream>(File.OpenRead(picker[key])), cache, default))
+    {
         Check((await ArchiveService.ListAsync(imported.Path, "测试")).Single().Path == Path.GetFileName(originalFile), "multi-select volumes in browser");
-    Check(!Directory.EnumerateDirectories(cache).Any(), "volume browser releases imported files");
+        string entry = Path.GetFileName(originalFile);
+        Task<IReadOnlyList<string>> ExportOne(string to, Func<string, bool> select, CancellationToken token) =>
+            ArchiveService.ExtractAsync(imported.Path, to, cancellationToken: token, password: "测试", selection: select);
+        var viewed = await imported.PreviewAsync(entry, content.Length, ExportOne, default);
+        var reused = await imported.PreviewAsync(entry, content.Length, (_, _, _) => throw new Exception("duplicate export"), default);
+        Check(viewed == reused && File.ReadAllBytes(viewed).SequenceEqual(content), "reuse single-file preview of encrypted volumes");
+        imported.ClearPreview();
+        Check(!File.Exists(viewed), "changing credentials clears previous preview");
+        await Expect<IOException>(() => imported.PreviewAsync(entry, content.Length - 1, ExportOne, default));
+        Check(!Directory.EnumerateDirectories(Path.GetDirectoryName(imported.Path)!).Any(), "failed preview releases partial output");
+        await imported.PreviewAsync(entry, content.Length, ExportOne, default);
+    }
+    Check(!Directory.EnumerateDirectories(cache).Any() && parts.All(File.Exists), "closing browser releases preview and retains source volumes");
+    foreach (var method in new[] { SevenMethod.LZMA, SevenMethod.LZMA2, SevenMethod.PPMd, SevenMethod.FLZMA2 })
+    {
+        string packed = Path.Combine(root, "dictionary-" + method + ".7z");
+        var opt = new PackageOptions(ArchiveKind.SevenZip, Method: method, Quality: 3, Threads: 1, DictionaryMiB: 1, Solid: "非固实");
+        await ArchiveService.CreatePackageAsync([data, bigFile], packed, opt);
+        var decoded = await ArchiveService.ExtractAsync(packed, packed + "-out", selection: p => p == Path.GetFileName(bigFile));
+        Check(File.ReadAllBytes(decoded.Single()).SequenceEqual(big), method + " dictionary and non-solid decode");
+        if (args is ["--export", string dir]) File.Copy(packed, Path.Combine(dir, Path.GetFileName(packed)), true);
+    }
+    await Expect<IOException>(() => ArchiveService.CreatePackageAsync([data], Path.Combine(root, "invalid.exe"), new(ArchiveKind.Sfx, Method: SevenMethod.BROTLI)));
+    await Expect<IOException>(() => ArchiveService.CreatePackageAsync([data], Path.Combine(root, "swap.exe"), new(ArchiveKind.Sfx, Filter: "Swap2")));
+    await Expect<IOException>(() => ArchiveService.CreatePackageAsync([data], Path.Combine(root, "quality.7z"), new(ArchiveKind.SevenZip, Method: SevenMethod.ZSTD, Quality: 23)));
     string emptyFile = Path.Combine(root, "empty-file.txt");
     File.WriteAllBytes(emptyFile, []);
     string emptySeven = Path.Combine(root, "empty.7z");
@@ -224,7 +446,8 @@ try
     var mixedRoot = Path.Combine(root, "mixed-seven");
     var mixedFiles = await ArchiveService.ExtractAsync(mixed, mixedRoot);
     Check(Directory.Exists(Path.Combine(mixedRoot, "empty-folder")) && mixedFiles.Count == 2 &&
-        File.ReadAllBytes(mixedFiles[0]).SequenceEqual(content) && new FileInfo(mixedFiles[1]).Length == 0, "mixed empty folders and files");
+        File.ReadAllBytes(mixedFiles.Single(p => Path.GetFileName(p) == Path.GetFileName(originalFile))).SequenceEqual(content) &&
+        new FileInfo(mixedFiles.Single(p => Path.GetFileName(p) == Path.GetFileName(emptyFile))).Length == 0, "mixed empty folders and files");
     using var abort = new CancellationTokenSource();
     string staging = Path.Combine(root, "cancelled");
     await Expect<OperationCanceledException>(() => ArchiveService.CreatePackageAsync([originalFile], Path.Combine(staging, "cancel.7z"),
@@ -234,6 +457,16 @@ try
         ArchiveService.GroupInputs(parts.Append(parts[0])).Single().Error != null, "missing and duplicate volumes");
 }
 finally { Directory.Delete(root, recursive: true); }
+
+sealed class ChangeOnce(string path) : IProgress<ArchiveProgress>
+{
+    private bool changed;
+    public void Report(ArchiveProgress value)
+    {
+        if (!changed) File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-1));
+        changed = true;
+    }
+}
 
 sealed class StopOnProgress(CancellationTokenSource source) : IProgress<ArchiveProgress>
 {

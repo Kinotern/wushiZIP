@@ -36,6 +36,8 @@ def main():
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(target_dir / TARGET / "release/libhatchzip_android.so", output)
+    subprocess.run([sys.executable, ROOT / "scripts/build/portable.py", "android-arm64",
+                    output.with_name("libwzportable.so"), "--ndk", args.ndk.resolve()], check=True)
 
 
 if __name__ == "__main__":

@@ -168,7 +168,11 @@ To compile (g++ 3.4.5, upx 3.00w):
 #include <time.h>
 #include <math.h>
 #include <ctype.h>
+#include <stdint.h>
+#include <vector>
+#ifndef NDEBUG
 #define NDEBUG  // remove for debugging
+#endif
 #include <assert.h>
 
 // 8, 16, 32 bit unsigned types (adjust as appropriate)
@@ -176,17 +180,15 @@ typedef unsigned char  U8;
 typedef unsigned short U16;
 typedef unsigned int   U32;
 
+#ifndef WUSHI_LPAQ
+using ArchiveFile = FILE;
 // Error handler: print message if any, and exit
 void quit(const char* message=0) {
   if (message) printf("%s\n", message);
   exit(1);
 }
 
-// Create an array p of n elements of type T
-template <class T> void alloc(T*&p, int n) {
-  p=(T*)calloc(n, sizeof(T));
-  if (!p) quit("out of memory");
-}
+#endif
 
 ///////////////////////////// Squash //////////////////////////////
 
@@ -302,8 +304,8 @@ class StateMap {
 protected:
   const int N;  // Number of contexts
   int cxt;      // Context of last prediction
-  U32 *t;       // cxt -> prediction in high 22 bits, count in low 10 bits
-  static int dt[1024];  // i -> 16K/(i+3)
+  std::vector<U32> t; // cxt -> prediction in high 22 bits, count in low 10 bits
+  int dt[1024];  // i -> 16K/(i+3)
   void update(int y, int limit) {
     assert(cxt>=0 && cxt<N);
     int n=t[cxt]&1023, p=t[cxt]>>10;  // count, prediction
@@ -324,15 +326,13 @@ public:
   }
 };
 
-int StateMap::dt[1024]={0};
 
-StateMap::StateMap(int n): N(n), cxt(0) {
-  alloc(t, N);
+
+StateMap::StateMap(int n): N(n), cxt(0), t(n) {
   for (int i=0; i<N; ++i)
     t[i]=1<<31;
-  if (dt[0]==0)
-    for (int i=0; i<1024; ++i)
-      dt[i]=16384/(i+i+3);
+  for (int i=0; i<1024; ++i)
+    dt[i]=16384/(i+i+3);
 }
 
 // An APM maps a probability and a context to a new probability.  Methods:
@@ -358,7 +358,7 @@ public:
     int wt=pr&0xfff;  // interpolation weight of next element
     cx=cx*24+(pr>>12);
     assert(cx>=0 && cx<N-1);
-    pr=(t[cx]>>13)*(0x1000-wt)+(t[cx+1]>>13)*wt>>19;
+    pr=((t[cx]>>13)*(0x1000-wt)+(t[cx+1]>>13)*wt)>>19;
     cxt=cx+(wt>>11);
     return pr;
   }
@@ -391,7 +391,7 @@ APM::APM(int n): StateMap(n*24) {
 
 inline void train(int *t, int *w, int n, int err) {
   for (int i=0; i<n; ++i)
-    w[i]+=t[i]*err+0x8000>>16;
+    w[i]+=(t[i]*err+0x8000)>>16;
 }
 
 inline int dot_product(int *t, int *w, int n) {
@@ -403,8 +403,8 @@ inline int dot_product(int *t, int *w, int n) {
 
 class Mixer {
   const int N, M;  // max inputs, max contexts
-  int* tx;         // N inputs
-  int* wx;         // N*M weights
+  std::vector<int> tx;         // N inputs
+  std::vector<int> wx;         // N*M weights
   int cxt;         // context
   int nx;          // Number of inputs in tx, 0 to N
   int pr;          // last result (scaled 12 bits)
@@ -438,10 +438,8 @@ public:
 };
 
 Mixer::Mixer(int n, int m):
-    N(n), M(m), tx(0), wx(0), cxt(0), nx(0), pr(2048) {
+    N(n), M(m), tx(n), wx(n*m), cxt(0), nx(0), pr(2048) {
   assert(n>0 && N>0 && M>0);
-  alloc(tx, N);
-  alloc(wx, N*M);
 }
 
 //////////////////////////// HashTable /////////////////////////
@@ -459,6 +457,7 @@ Mixer::Mixer(int n, int m):
 
 template <int B>
 class HashTable {
+  std::vector<U8> storage;
   U8* t;  // table: 1 element = B bytes: checksum priority data data
   const int N;  // size in bytes
 public:
@@ -467,11 +466,10 @@ public:
 };
 
 template <int B>
-HashTable<B>::HashTable(int n): t(0), N(n) {
+HashTable<B>::HashTable(int n): storage(n+B*4+64), t(storage.data()), N(n) {
   assert(B>=2 && (B&B-1)==0);
   assert(N>=B*4 && (N&N-1)==0);
-  alloc(t, N+B*4+64);
-  t+=64-int(((long)t)&63);  // align on cache line boundary
+  t+=64-int(((uintptr_t)t)&63);  // align on cache line boundary
 }
 
 template <int B>
@@ -503,8 +501,8 @@ class MatchModel {
   const int N;  // last buffer index, n/2-1
   const int HN; // last hash table index, n/8-1
   enum {MAXLEN=62};   // maximum match length, at most 62
-  U8* buf;    // input buffer
-  int* ht;    // context hash -> next byte in buf
+  std::vector<U8> buf;    // input buffer
+  std::vector<int> ht;    // context hash -> next byte in buf
   int pos;    // number of bytes in buf
   int match;  // pointer to current byte in matched context in buf
   int len;    // length of match
@@ -517,11 +515,9 @@ public:
   int p(int y, Mixer& m);  // update bit y (0..1), predict next bit to m
 };
 
-MatchModel::MatchModel(int n): N(n/2-1), HN(n/8-1), buf(0), ht(0), pos(0), 
+MatchModel::MatchModel(int n): N(n/2-1), HN(n/8-1), buf(n/2), ht(n/8), pos(0),
     match(0), len(0), h1(0), h2(0), c0(1), bcount(0), sm(56<<8) {
   assert(n>=8 && (n&n-1)==0);
-  alloc(buf, N+1);
-  alloc(ht, HN+1);
 }
 
 int MatchModel::p(int y, Mixer& m) {
@@ -547,8 +543,8 @@ int MatchModel::p(int y, Mixer& m) {
       match=ht[h1];
       if (match!=pos) {
         int i;
-        while (len<MAXLEN && (i=match-len-1&N)!=pos
-               && buf[i]==buf[pos-len-1&N])
+        while (len<MAXLEN && (i=(match-len-1)&N)!=pos
+               && buf[i]==buf[(pos-len-1)&N])
           ++len;
       }
     }
@@ -557,8 +553,8 @@ int MatchModel::p(int y, Mixer& m) {
       match=ht[h2];
       if (match!=pos) {
         int i;
-        while (len<MAXLEN && (i=match-len-1&N)!=pos
-               && buf[i]==buf[pos-len-1&N])
+        while (len<MAXLEN && (i=(match-len-1)&N)!=pos
+               && buf[i]==buf[(pos-len-1)&N])
           ++len;
       }
     }
@@ -566,8 +562,8 @@ int MatchModel::p(int y, Mixer& m) {
 
   // predict
   int cxt=c0;
-  if (len>0 && (buf[match]+256>>8-bcount)==c0) {
-    int b=buf[match]>>7-bcount&1;  // next bit
+  if (len>0 && ((buf[match]+256)>>(8-bcount))==c0) {
+    int b=buf[match]>>(7-bcount)&1;  // next bit
     if (len<16) cxt=len*2+b;
     else cxt=(len>>2)*2+b+24;
     cxt=cxt*256+buf[pos-1&N];
@@ -592,31 +588,27 @@ int MatchModel::p(int y, Mixer& m) {
 // p() returns P(1) as a 12 bit number (0-4095).
 // update(y) trains the predictor with the actual bit (0 or 1).
 
-int MEM=0;  // Global memory usage = 3*MEM bytes (1<<20 .. 1<<29)
-
+// wushiZIP: each encoder owns its history. The CLI and embedded library share the same codec.
 class Predictor {
-  int pr;  // next prediction
+  int pr = 2048;
+  U8 t0[0x10000] = {};
+  HashTable<16> t;
+  int c0 = 1;
+  U32 c4 = 0;
+  U8 *cp[6] = {t0,t0,t0,t0,t0,t0};
+  int bcount = 0;
+  StateMap sm[6];
+  APM a1{0x100}, a2{0x4000};
+  U32 h[6] = {};
+  Mixer m{7,80};
+  MatchModel mm;
 public:
-  Predictor();
+  explicit Predictor(int memory): t(memory*2), mm(memory) {}
   int p() const {assert(pr>=0 && pr<4096); return pr;}
   void update(int y);
 };
 
-Predictor::Predictor(): pr(2048) {}
-
 void Predictor::update(int y) {
-  static U8 t0[0x10000];  // order 1 cxt -> state
-  static HashTable<16> t(MEM*2);  // cxt -> state
-  static int c0=1;  // last 0-7 bits with leading 1
-  static int c4=0;  // last 4 bytes
-  static U8 *cp[6]={t0, t0, t0, t0, t0, t0};  // pointer to bit history
-  static int bcount=0;  // bit count
-  static StateMap sm[6];
-  static APM a1(0x100), a2(0x4000);
-  static U32 h[6];
-  static Mixer m(7, 80);
-  static MatchModel mm(MEM);  // predicts next bit by matching context
-  assert(MEM>0);
 
   // update model
   assert(y==0 || y==1);
@@ -658,7 +650,7 @@ void Predictor::update(int y) {
     cp[5]=t[h[5]+c0]+1;
   }
   else if (bcount>0) {
-    int j=y+1<<(bcount&3)-1;
+    int j=(y+1)<<((bcount&3)-1);
     cp[1]+=j;
     cp[2]+=j;
     cp[3]+=j;
@@ -685,8 +677,8 @@ void Predictor::update(int y) {
   m.add(stretch(sm[5].p(y, *cp[5])));
   m.set(order+10*(h[0]>>13));
   pr=m.p();
-  pr=pr+3*a1.pp(y, pr, c0)>>2;
-  pr=pr+3*a2.pp(y, pr, c0^h[0]>>2)>>2;
+  pr=(pr+3*a1.pp(y, pr, c0))>>2;
+  pr=(pr+3*a2.pp(y, pr, c0^(h[0]>>2)))>>2;
 }
 
 //////////////////////////// Encoder ////////////////////////////
@@ -708,7 +700,7 @@ class Encoder {
 private:
   Predictor predictor;
   const Mode mode;       // Compress or decompress?
-  FILE* archive;         // Compressed data file
+  ArchiveFile* archive;         // Compressed data file
   U32 x1, x2;            // Range, initially [0, 1), scaled by 2^32
   U32 x;                 // Decompress mode: last 4 input bytes of archive
 
@@ -717,7 +709,7 @@ private:
     int p=predictor.p();
     assert(p>=0 && p<4096);
     p+=p<2048;
-    U32 xmid=x1 + (x2-x1>>12)*p + ((x2-x1&0xfff)*p>>12);
+    U32 xmid=x1 + ((x2-x1)>>12)*p + (((x2-x1)&0xfff)*p>>12);
     assert(xmid>=x1 && xmid<x2);
     if (mode==DECOMPRESS) y=x<=xmid;
     y ? (x2=xmid) : (x1=xmid+1);
@@ -732,7 +724,7 @@ private:
   }
 
 public:
-  Encoder(Mode m, FILE* f);
+  Encoder(Mode m, ArchiveFile* f, int memory);
   void flush();  // call this when compression is finished
 
   // Compress one byte
@@ -751,8 +743,8 @@ public:
   }
 };
 
-Encoder::Encoder(Mode m, FILE* f):
-    mode(m), archive(f), x1(0), x2(0xffffffff), x(0) {
+Encoder::Encoder(Mode m, ArchiveFile* f, int memory):
+    predictor(memory), mode(m), archive(f), x1(0), x2(0xffffffff), x(0) {
   if (mode==DECOMPRESS) {  // x = first 4 bytes of archive
     for (int i=0; i<4; ++i)
       x=(x<<8)+(getc(archive)&255);
@@ -767,7 +759,9 @@ void Encoder::flush() {
 
 //////////////////////////// User Interface ////////////////////////////
 
+#ifndef WUSHI_LPAQ
 int main(int argc, char **argv) {
+  int MEM=0;
 
   // Check arguments
   if (argc!=4 || !isdigit(argv[1][0]) && argv[1][0]!='d') {
@@ -803,7 +797,7 @@ int main(int argc, char **argv) {
       size>>24, size>>16, size>>8, size);
 
     // Compress
-    Encoder e(COMPRESS, out);
+    Encoder e(COMPRESS, out, MEM);
     int c;
     while ((c=getc(in))!=EOF)
       e.compress(c);
@@ -828,7 +822,7 @@ int main(int argc, char **argv) {
     // Decompress
     out=fopen(argv[3], "wb");
     if (!out) perror(argv[3]), exit(1);
-    Encoder e(DECOMPRESS, in);
+    Encoder e(DECOMPRESS, in, MEM);
     while (size-->0)
       putc(e.decompress(), out);
   }
@@ -842,5 +836,6 @@ int main(int argc, char **argv) {
 
   return 0;
 }
+#endif
 
 

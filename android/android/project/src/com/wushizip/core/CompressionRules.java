@@ -4,6 +4,9 @@ import java.util.*;
 
 public final class CompressionRules {
     public static final List<String> LABELS=Arrays.asList("LZMA2 [std]","LZMA [std]","PPMd [std]","BZip2 [std]","Deflate [std]","Deflate64 [std]","Zstandard","Brotli","LZ4","LZ5","Lizard, FastLZ4","Lizard, LIZv1","Lizard, FastLZ4 + Huffman","Lizard, LIZv1 + Huffman","Copy [std]","LZMA2, Fast [std]");
+    public static final List<String> FILTERS=Arrays.asList("Auto","off","BCJ","BCJ2","ARM","ARMT","ARM64","PPC","IA64","SPARC","RISCV","Delta","Swap2","Swap4");
+    public static boolean sfxMethod(String method){return Arrays.asList("LZMA2","FLZMA2","LZMA","PPMd","Copy","ZSTD").contains(nativeMethod(method));}
+    public static boolean sfxFilter(String filter){return !filter.equals("Swap2")&&!filter.equals("Swap4");}
     public static final List<String> SOLID=Arrays.asList("Auto","非固实","固实","16M","32M","64M","128M","256M","512M","1G","2G","4G","8G","16G","32G","64G","5%","10%","20%","25%","50%","75%","100%");
     public static String nativeMethod(String value){if(value.equals("LZMA2, Fast [std]"))return "FLZMA2";if(value.equals("Zstandard"))return "ZSTD";if(value.equals("Brotli"))return "BROTLI";if(value.startsWith("Lizard,"))return "LIZARD";return value.replace(" [std]","");}
     public static int[] quality(String method){if(method.equals("Lizard, FastLZ4"))return new int[]{10,19};if(method.equals("Lizard, LIZv1"))return new int[]{20,29};if(method.equals("Lizard, FastLZ4 + Huffman"))return new int[]{30,39};if(method.equals("Lizard, LIZv1 + Huffman"))return new int[]{40,49};switch(nativeMethod(method)){case "ZSTD":return new int[]{1,22};case "BROTLI":return new int[]{0,11};case "LZ4":return new int[]{1,12};case "LZ5":return new int[]{1,15};case "LIZARD":return new int[]{10,49};case "FLZMA2":return new int[]{0,10};case "Copy":return new int[]{0,0};default:return new int[]{0,9};}}

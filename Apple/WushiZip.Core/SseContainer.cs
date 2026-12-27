@@ -13,9 +13,9 @@ namespace WushiZip.Core;
 // Wire format shared with Android EncEncoder / EncAdapter. The caller owns private staging.
 internal static class SseContainer
 {
-    internal static readonly string[] Algorithms = ["AES-256", "RC6-256", "Serpent-256", "Blowfish", "Twofish-256", "GOST 28147", "Blowfish-448", "Threefish-1024"];
-    private static readonly int[] KeySizes = [32,32,32,32,32,32,56,128];
-    private static readonly int[] NonceSizes = [16,16,16,8,16,8,8,128];
+    internal static readonly string[] Algorithms = ["AES-256", "RC6-256", "Serpent-256", "Blowfish", "Twofish-256", "GOST 28147", "Blowfish-448", "Threefish-1024", "Shacal-2", "Paranoia Cascade"];
+    private static readonly int[] KeySizes = [32,32,32,32,32,32,56,128,64,256];
+    private static readonly int[] NonceSizes = [16,16,16,8,16,8,8,128,32,192];
 
     private static byte[] Expand(IDigest digest, byte[] secret, string label, int length)
     {
@@ -82,8 +82,21 @@ internal static class SseContainer
             key = Expand(new Sha3Digest(512), master, "encKey", KeySizes[algorithm]);
             nonce = Expand(new Sha3Digest(512), master, "nonce", NonceSizes[algorithm]);
             auth = Expand(new Sha3Digest(512), master, "authKey", version == 3 ? 64 : 32);
-            var cipher = new SicBlockCipher(Engine(algorithm));
-            cipher.Init(true, new ParametersWithIV(new KeyParameter(key), nonce));
+            using var shacal = algorithm is 8 or 9 ? new Shacal2Engine() : null;
+            // Key and nonce slices follow Android EncEncoder.streams; apply the cascade in reverse order.
+            int[] codes = algorithm == 9 ? [7, 2, 0, 8] : [algorithm];
+            var ciphers = new SicBlockCipher[codes.Length];
+            int keyOffset = 0, nonceOffset = 0;
+            for (int i = 0; i < codes.Length; i++)
+            {
+                int code = codes[i];
+                var stream = new SicBlockCipher(code == 8 ? shacal! : Engine(code));
+                var part = new KeyParameter(key, keyOffset, KeySizes[code]);
+                stream.Init(true, new ParametersWithIV(part, nonce, nonceOffset, NonceSizes[code]));
+                ciphers[codes.Length - i - 1] = stream;
+                keyOffset += KeySizes[code];
+                nonceOffset += NonceSizes[code];
+            }
             IDigest mac;
             if (version == 4)
             {
@@ -113,7 +126,8 @@ internal static class SseContainer
                 int offset = encrypt ? prefix : 0;
                 await source.ReadExactlyAsync(buffer.AsMemory(offset, count - offset), token);
                 if (!encrypt) mac.BlockUpdate(buffer, 0, count);
-                for (int pos = 0; pos < count; pos += cipher.GetBlockSize()) cipher.ProcessBlock(buffer, pos, buffer, pos);
+                foreach (var cipher in ciphers)
+                    for (int pos = 0; pos < count; pos += cipher.GetBlockSize()) cipher.ProcessBlock(buffer, pos, buffer, pos);
                 if (encrypt) mac.BlockUpdate(buffer, 0, count);
                 int skip = encrypt ? 0 : prefix;
                 await target.WriteAsync(buffer.AsMemory(skip, count - skip), token);

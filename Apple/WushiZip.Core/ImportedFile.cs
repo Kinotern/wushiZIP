@@ -6,6 +6,8 @@ namespace WushiZip.Core;
 public sealed class ImportedFile : IDisposable
 {
     private readonly string folder;
+    private (string Entry, string Root, string File, DateTime Modified)? preview;
+    public const long PreviewLimit = 512L * 1024 * 1024;
     public string Path { get; }
 
     private ImportedFile(string area, string name)
@@ -51,6 +53,44 @@ public sealed class ImportedFile : IDisposable
             return copy;
         }
         catch { copy.Dispose(); throw; }
+    }
+
+    // The browser serializes actions and invalidates this one-entry cache on credential changes.
+    public async Task<string> PreviewAsync(string entry, long length,
+        Func<string, Func<string, bool>, CancellationToken, Task<IReadOnlyList<string>>> export, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (length is < 0 or > PreviewLimit) throw new IOException("预览文件不能超过 512 MiB。");
+        if (preview is { } last && last.Entry == entry)
+        {
+            var file = new FileInfo(last.File);
+            if (file.Exists && file.Length == length && file.LastWriteTimeUtc == last.Modified && file.LinkTarget == null)
+                return file.FullName;
+        }
+        ClearPreview();
+        string root = System.IO.Path.Combine(folder, "preview-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = await export(root, name => ArchiveService.NormalizeEntry(name) == entry, token);
+            token.ThrowIfCancellationRequested();
+            if (paths.Count != 1 || new FileInfo(paths[0]).Length != length) throw new IOException("归档已变化，请重新选择。");
+            preview = (entry, root, paths[0], File.GetLastWriteTimeUtc(paths[0]));
+            return paths[0];
+        }
+        catch
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            throw;
+        }
+    }
+
+    public void ClearPreview()
+    {
+        if (preview is not { } last) return;
+        preview = null;
+        try { Directory.Delete(last.Root, recursive: true); }
+        catch (IOException) { } // A viewer may still have it open. Dispose retries with the whole folder.
+        catch (UnauthorizedAccessException) { }
     }
 
     // The original picker stream is never opened for writing. This consumes only our private cache.
@@ -144,7 +184,8 @@ public sealed class ImportedFile : IDisposable
 
     public void Dispose()
     {
-        try { File.Delete(Path); Directory.Delete(folder); }
+        // The unique private folder also owns any per-file previews for this browse session.
+        try { Directory.Delete(folder, recursive: true); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }

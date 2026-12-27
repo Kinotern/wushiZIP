@@ -4,7 +4,15 @@ namespace WushiZip;
 
 public static class CompressionRules
 {
+    // The bundled 7z.sfx only includes a subset of the full engine's decoders.
+    public static bool SfxMethod(string method) => NativeMethod(method) is "LZMA2" or "FLZMA2" or "LZMA" or "Copy" or "PPMd" or "ZSTD";
+    public static bool SfxFilter(string filter) => filter is not ("Swap2" or "Swap4");
+    public static void ValidateSfx(string method, string filter)
+    {
+        if (!SfxMethod(method) || !SfxFilter(filter)) throw new IOException("内置自解压模块不支持此编码或预处理，请换用 LZMA2 和自动预处理，或保存为普通 7Z。");
+    }
     public static readonly string[] SevenZipLabels={"LZMA2 [std]","LZMA [std]","PPMd [std]","BZip2 [std]","Deflate [std]","Deflate64 [std]","Zstandard","Brotli","LZ4","LZ5","Lizard, FastLZ4","Lizard, LIZv1","Lizard, FastLZ4 + Huffman","Lizard, LIZv1 + Huffman","Copy [std]","LZMA2, Fast [std]"};
+    public static readonly string[] Filters={"Auto","off","BCJ","BCJ2","ARM","ARMT","ARM64","PPC","IA64","SPARC","RISCV","Delta","Swap2","Swap4"};
     public static readonly string[] SolidChoices={"Auto","非固实","固实","16M","32M","64M","128M","256M","512M","1G","2G","4G","8G","16G","32G","64G","5%","10%","20%","25%","50%","75%","100%"};
     public static string NativeMethod(string value)=>value switch{
         "LZMA2, Fast [std]"=>"FLZMA2","Zstandard"=>"ZSTD","Brotli"=>"BROTLI",

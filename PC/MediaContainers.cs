@@ -105,6 +105,11 @@ public static class MediaContainers
 #if !APPLE_ARCHIVES
     public static async Task MkvAsync(string payload,string output,string cover,string tools,CancellationToken stop)
     {
+        if (!File.Exists(Path.Combine(tools,"mkv","mkvmerge.exe")))
+        {
+            await Core.Matroska.AttachAsync(payload, output, cover, stop);
+            return;
+        }
         string name=Path.GetFileName(payload);var result=await ProcessRunner.RunAsync(Path.Combine(tools,"mkv","mkvmerge.exe"),new[]{"-o",output,"--attachment-name",name,"--attachment-mime-type","application/octet-stream","--attach-file",payload,cover},Path.GetDirectoryName(output)!,stop);
         if(result.Code>1||!File.Exists(output))throw new IOException("MKV 附件封装失败："+result.Error);
     }

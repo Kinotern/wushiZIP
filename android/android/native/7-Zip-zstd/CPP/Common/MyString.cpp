@@ -512,7 +512,8 @@ AString::AString(const char *s)
 AString::AString(const AString &s)
 {
   SetStartLen(s._len);
-  MyStringCopy(_chars, s._chars);
+  // ZIP passwords can contain embedded zero bytes. Copy the full stored length.
+  memcpy(_chars, s._chars, (size_t)s._len + 1);
 }
 
 AString &AString::operator=(char c)
@@ -559,7 +560,7 @@ AString &AString::operator=(const AString &s)
     _limit = len;
   }
   _len = len;
-  MyStringCopy(_chars, s._chars);
+  memcpy(_chars, s._chars, (size_t)len + 1);
   return *this;
 }
 
