@@ -91,7 +91,9 @@ static Z7_FORCE_INLINE void AsconDecBlock_NEON(UInt64 state[5], Byte *data)
 
 #include <immintrin.h>
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(WUSHI_ZIG_EVEX512)
+#define Z7_AVX512_TARGET __attribute__((target("avx512f,evex512")))
+#elif defined(__GNUC__) || defined(__clang__)
 #define Z7_AVX512_TARGET __attribute__((target("avx512f")))
 #else
 #define Z7_AVX512_TARGET

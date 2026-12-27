@@ -37,6 +37,10 @@ def build(rid, output, ndk=None, jdk=None, with_archives=False):
         link += ['-Wl,-z,max-page-size=16384','-Wl,--no-undefined','-s']
         if with_archives: link += ['-static-libstdc++','-lm']
         sources.append(PORT / 'jni.c')
+    elif rid == 'linux-x64':
+        compiler = [os.environ.get('ZIG', 'zig'), 'cc', '-target', 'x86_64-linux-gnu.2.35']
+        flags += ['-fPIC', '-g0']
+        link += ['-Wl,--no-undefined', '-s', '-lm', '-lpthread']
     elif rid == 'host':
         compiler = ['gcc' if os.name == 'nt' else 'cc']
         if os.name == 'nt': link.extend(['-static','-lws2_32','-loleaut32','-lole32','-ladvapi32','-luuid'])
@@ -52,12 +56,15 @@ def build(rid, output, ndk=None, jdk=None, with_archives=False):
         compiler = ['xcrun','--sdk',sdk,'clang','-target',triple]
     cxx = (['g++' if os.name == 'nt' else 'c++'] if rid == 'host' else
            ['clang++' if arg == 'clang' else arg for arg in compiler])
+    if rid == 'linux-x64': cxx[1] = 'c++'
     if rid == 'android-arm64': cxx[0] = tools / 'clang++.exe'
     newest_header = max(p.stat().st_mtime_ns for d in (PORT, RH, ZS.parent) for p in d.rglob('*.h'))
     def compile_source(pair):
         i, source = pair
         cpp = source.suffix == '.cpp'
         args = list(cxx if cpp else compiler) + (['-std=c++17',*flags[1:]] if cpp else flags)
+        # Zig 0.13's Clang requires explicit evex512 only for dispatched AVX-512 routines.
+        if rid == 'linux-x64' and source.stem in ('Ascon','Cascade'): args.append('-DWUSHI_ZIG_EVEX512')
         if source.parent.name == 'Zip': args.append('-DWUSHI_ZIP_BYTES')
         if source == PORT / 'lpaq.cpp': args.append('-fwrapv')
         if source.parent.name == 'zstd':
@@ -78,7 +85,7 @@ def build(rid, output, ndk=None, jdk=None, with_archives=False):
         return target
     with ThreadPoolExecutor(max_workers=6) as pool:
         objects = list(pool.map(compile_source, enumerate(sources)))
-    if rid in ('host','android-arm64'):
+    if rid in ('host','android-arm64','linux-x64'):
         response = obj / 'objects.rsp'
         response.write_text(''.join(p.name + '\n' for p in objects), encoding='utf-8')
         driver = compiler if rid == 'android-arm64' and not with_archives else cxx

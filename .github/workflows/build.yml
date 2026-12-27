@@ -69,6 +69,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - name: Check Android filename search
+        run: |
+          javac -encoding UTF-8 -d artifacts/search-java android/android/project/src/com/wushizip/android/FileQuery.java tests/Search/FileQueryCheck.java
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          java -cp artifacts/search-java com.wushizip.android.FileQueryCheck
       - name: Install Android SDK components
         shell: pwsh
         run: |

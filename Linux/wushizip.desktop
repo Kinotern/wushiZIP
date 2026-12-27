@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=wushiZIP
+Comment=Search files, create and extract archives
+Comment[zh_CN]=查找文件、压缩、解压与校验
+Exec=/usr/bin/wushizip %F
+Icon=wushizip
+Terminal=false
+Categories=Utility;Archiving;Compression;
+MimeType=application/zip;application/x-7z-compressed;application/x-tar;application/vnd.rar;

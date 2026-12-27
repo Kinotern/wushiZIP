@@ -30,6 +30,16 @@
 
 Windows 应用源码在 [PC](PC/)，安装器在 [installer](installer/)，Android 源码在 [android](android/)。当前开发基于作者 1.7.0 源码。历史版本可通过 [1.4.0](https://github.com/Wugitshi/wushiZIP/tree/1.4.0)、[1.6.0](https://github.com/Wugitshi/wushiZIP/tree/1.6.0) 和 [1.7.0](https://github.com/Wugitshi/wushiZIP/tree/1.7.0) 标签查阅；1.7.0 标签中也保存了早期发布及验收脚本。
 
+### Windows 上交叉打包 Linux 测试版
+
+安装 .NET 11、Python 3.13 和 Zig 0.13（将 zig 加入 PATH 或设置 ZIG 为完整路径）。在仓库根目录执行下列命令，目标 DEB 文件需为新文件。此方式不执行 Linux 安装检查；正式构建由 Ubuntu 作业运行原生编译和安装测试。
+
+~~~powershell
+dotnet publish Linux/WushiZip.Linux.csproj -c Release -r linux-x64 --self-contained true -o artifacts/linux-cross/opt/wushizip -p:DebugType=None
+python scripts/build/portable.py linux-x64 artifacts/linux-cross/libwzportable.so
+python Linux/cross_deb.py artifacts/linux-cross ../Linux/wushizip_1.7.1_amd64.deb
+~~~
+
 ## 构建依赖
 
 **.NET** 依赖由 NuGet 还原。

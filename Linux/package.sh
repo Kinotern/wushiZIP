@@ -23,26 +23,7 @@ for node in ET.parse(project).iter('MauiAsset'):
     if name.startswith('licenses/'):
         shutil.copyfile(project.parent/node.get('Include'),Path(sys.argv[1])/Path(name).name)
 PY
-cat > "$stage/usr/share/applications/wushizip.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=wushiZIP
-Comment=Search files, create and extract archives
-Comment[zh_CN]=查找文件、压缩、解压与校验
-Exec=/usr/bin/wushizip %F
-Icon=wushizip
-Terminal=false
-Categories=Utility;Archiving;Compression;
-MimeType=application/zip;application/x-7z-compressed;application/x-tar;application/vnd.rar;
-EOF
-cat > "$stage/DEBIAN/control" <<EOF
-Package: wushizip
-Version: $version
-Architecture: amd64
-Maintainer: wushiZIP <Wugitshi@users.noreply.github.com>
-Depends: libc6 (>= 2.35), libgcc-s1, libstdc++6, libx11-6, libice6, libsm6, libxrandr2, libxi6, libxcursor1, libxext6, libxrender1, libfontconfig1, libfreetype6, libglib2.0-0, libicu70 | libicu72 | libicu74 | libicu76 | libicu78, libssl3 | libssl3t64, zlib1g, xdg-utils
-Recommends: fonts-noto-cjk, xdg-desktop-portal-gtk
-Description: wushiZIP desktop archive manager and file search
-EOF
+install -m 644 Linux/wushizip.desktop "$stage/usr/share/applications/"
+sed "s/[$]version/$version/" Linux/control.in > "$stage/DEBIAN/control"
 chmod 755 "$stage" "$stage/DEBIAN"
 dpkg-deb --root-owner-group -Zxz -z4 --build "$stage" "$base/wushizip_${version}_amd64.deb"
