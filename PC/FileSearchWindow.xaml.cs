@@ -32,7 +32,7 @@ public partial class FileSearchWindow : Window
         Scope.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Restart(); Query.Focus(); } };
         Query.TextChanged += (_, _) => Filter();
         Recursive.Click += Refresh;
-        foreach (var box in new[] { Archives, PathMode, MatchCase }) box.Click += (_, _) => Filter();
+        foreach (var box in new[] { Archives, PathMode, MatchCase, RegexMode }) box.Click += (_, _) => Filter();
         Results.MouseDoubleClick += (s,e) => { if (ItemsControl.ContainerFromElement(Results, e.OriginalSource as DependencyObject) is DataGridRow) Accept(s,e); };
         PreviewKeyDown += (s,e) =>
         {
@@ -61,8 +61,9 @@ public partial class FileSearchWindow : Window
     private void Filter()
     {
         Results.ItemsSource = null;
+        Example.Text = RegexMode.IsChecked == true ? SearchFilter.RegexHint : "示例：课程 *.zip  ·  分卷.00?";
         Status.Text = "正在查找…";
-        session.Filter(new(Query.Text, PathMode.IsChecked == true, MatchCase.IsChecked == true, Archives.IsChecked == true));
+        session.Filter(new(Query.Text, PathMode.IsChecked == true, MatchCase.IsChecked == true, Archives.IsChecked == true, UseRegex: RegexMode.IsChecked == true));
     }
     private void Display(SearchResults result)
     {

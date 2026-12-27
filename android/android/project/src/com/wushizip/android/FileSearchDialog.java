@@ -14,6 +14,7 @@ import android.widget.*;
 import java.util.*;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
+import java.util.regex.PatternSyntaxException;
 
 /** Search only the tree selected in the system picker. No file contents are read. */
 final class FileSearchDialog {
@@ -22,7 +23,7 @@ final class FileSearchDialog {
     private final Executor worker;
     private final BiConsumer<Uri,String> add;
     private final EditText query;
-    private final CheckBox recursive, matchCase, archives, path;
+    private final CheckBox recursive, matchCase, archives, path, regex;
     private final TextView status;
     private final ListView list;
     private final ArrayAdapter<Hit> adapter;
@@ -54,6 +55,9 @@ final class FileSearchDialog {
         recursive=box("包含子目录",first); recursive.setChecked(true); archives=box("常见归档 / 视频",first);
         matchCase=box("区分大小写",second); path=box("匹配相对路径",second);
         panel.addView(first); panel.addView(second);
+        LinearLayout third=new LinearLayout(activity);
+        regex=box("正则表达式",third); panel.addView(third);
+        regex.setOnCheckedChangeListener((v,on)->query.setHint(on?"正则示例：\\.(zip|7z)$":"文件名或通配符，如 课程 *.zip"));
         status=new TextView(activity); status.setText("留空列出全部文件 · 可多选"); panel.addView(status);
         list=new ListView(activity); list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         adapter=new ArrayAdapter<>(activity,android.R.layout.simple_list_item_multiple_choice);
@@ -79,11 +83,22 @@ final class FileSearchDialog {
     }
     private void search(){
         stop(); list.clearChoices(); adapter.clear();
-        final FileQuery filter=new FileQuery(query.getText().toString(),matchCase.isChecked(),archives.isChecked());
+        final String text=query.getText().toString();
+        final boolean exact=matchCase.isChecked(), packed=archives.isChecked(), useRegex=regex.isChecked();
         final boolean nested=recursive.isChecked(), usePath=path.isChecked();
         final CancellationSignal signal=new CancellationSignal(); running=signal;
         status.setText("查找中…"); dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText("停止");
         worker.execute(()->{
+            final FileQuery filter;
+            try {
+                filter=new FileQuery(text,exact,packed,useRegex);
+            } catch(PatternSyntaxException e) {
+                publish(signal,Collections.emptyList(),"正则表达式有误"+(e.getIndex()>=0?"（位置 "+e.getIndex()+"）":"")+"："+e.getDescription(),true);
+                return;
+            } catch(IllegalArgumentException | StackOverflowError e) {
+                publish(signal,Collections.emptyList(),"正则表达式过长或过于复杂，请缩短到 1024 字符以内。",true);
+                return;
+            }
             ArrayDeque<Hit> queue=new ArrayDeque<>(); Set<String> visited=new HashSet<>();
             queue.add(new Hit(DocumentsContract.getTreeDocumentId(tree),"",""));
             List<Hit> batch=new ArrayList<>(); int skipped=0,found=0,scanned=0;
@@ -114,6 +129,7 @@ final class FileSearchDialog {
                 }
                 publish(signal,batch,(found==LIMIT?"已达到 500 项上限，请缩小范围":"已扫描 "+scanned+" · 匹配 "+found)+(skipped>0?" · 跳过 "+skipped+" 个目录":""),true);
             }catch(OperationCanceledException ignored){}
+            catch(StackOverflowError e){publish(signal,Collections.emptyList(),"正则表达式过于复杂，请简化。",true);}
         });
     }
     private void publish(CancellationSignal signal,List<Hit> batch,String message,boolean done){

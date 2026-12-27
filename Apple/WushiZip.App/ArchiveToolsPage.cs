@@ -1,4 +1,5 @@
 using WushiZip.Core;
+using WushiZip.Search;
 
 namespace WushiZip.App;
 
@@ -18,6 +19,10 @@ internal sealed class ArchiveToolsPage : ContentPage
     private readonly Button reclaim = ActionButton("解压整个 ZIP，逐步释放浏览缓存");
     private readonly Label reclaimHint = new() { Text = "仅限小于 4 GiB 的普通未加密 ZIP。原包保留，结束或取消后关闭当前浏览。", FontSize = 13, TextColor = Color.FromArgb("#626985") };
     private readonly Button share = ActionButton("分享最近导出的文件");
+    private readonly Entry search = new() { Placeholder = "在此目录及子目录查找，如 *.pdf", ReturnType = ReturnType.Search,
+        IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, ClearButtonVisibility = ClearButtonVisibility.WhileEditing };
+    private readonly CheckBox regex = new(), exact = new(), matchPath = new();
+    private readonly Button select = ActionButton("全选本目录");
     private readonly Button up = ActionButton("上一级");
     private readonly Button previous = ActionButton("上一页");
     private readonly Button next = ActionButton("下一页");
@@ -42,7 +47,12 @@ internal sealed class ArchiveToolsPage : ContentPage
         var checksum = ActionButton("选择文件计算校验码");
         var resume = ActionButton("新建或继续 ZIP 解压任务");
         var recover = ActionButton("从损坏的 ZIP 中恢复完好文件");
-        var select = ActionButton("全选本目录");
+        var find = ActionButton("查找", true);
+        var reset = ActionButton("返回目录");
+        find.Clicked += async (_, _) => await RunAsync("查找", SearchAsync);
+        search.Completed += async (_, _) => await RunAsync("查找", SearchAsync);
+        regex.CheckedChanged += (_, e) => search.Placeholder = e.Value ? SearchFilter.RegexHint : "在此目录及子目录查找，如 *.pdf";
+        reset.Clicked += (_, _) => Navigate(browser!.Folder);
         var clear = ActionButton("清空选择");
         choose.Clicked += async (_, _) => await RunAsync("浏览归档", BrowseAsync);
         export.Clicked += async (_, _) => await RunAsync("导出", ExportAsync);
@@ -52,7 +62,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         recover.Clicked += async (_, _) => await RunAsync("ZIP 恢复", RecoverAsync);
         share.Clicked += async (_, _) => await RunAsync("分享", ShareAsync);
         share.IsVisible = false;
-        select.Clicked += (_, _) => { browser!.Select(browser.Folder, true); Render(); };
+        select.Clicked += (_, _) => { browser!.SelectVisible(); Render(); };
         clear.Clicked += (_, _) => { browser!.Select("", false); Render(); };
         up.Clicked += (_, _) => { string folder = browser!.Folder; Navigate(folder[..Math.Max(0, folder.LastIndexOf('/'))]); };
         previous.Clicked += (_, _) => { page--; Render(); };
@@ -60,6 +70,12 @@ internal sealed class ArchiveToolsPage : ContentPage
         stop.IsVisible = false;
         stop.Clicked += (_, _) => { stop.IsEnabled = false; active?.Cancel(); message.Text = resumable ? "正在暂停…" : "正在取消…"; };
         browserPanel.Add(location);
+        browserPanel.Add(search);
+        browserPanel.Add(new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = new HorizontalStackLayout
+        {
+            Children = { FileSearchPage.Option(regex, "正则表达式"), FileSearchPage.Option(exact,"区分大小写"), FileSearchPage.Option(matchPath,"匹配相对路径") }
+        } });
+        browserPanel.Add(Row(find, reset));
         browserPanel.Add(Row(up, select, clear));
         browserPanel.Add(export);
         browserPanel.Add(reclaim);
@@ -177,14 +193,26 @@ internal sealed class ArchiveToolsPage : ContentPage
         }
         finally { if (archive != candidate) candidate.Dispose(); }
         page = 0;
+        search.Text = "";
         browserPanel.IsVisible = true;
         Render();
         message.Text = $"{browser.Count} 个条目。点文件夹进入，点“预览”只打开该文件。勾选后可跨目录导出。";
     }
 
+    private async Task SearchAsync(CancellationToken token)
+    {
+        if (browser is not { } model) return;
+        if (string.IsNullOrEmpty(search.Text)) { Navigate(model.Folder); return; }
+        var filter = new SearchFilter(search.Text, matchPath.IsChecked, exact.IsChecked, UseRegex: regex.IsChecked);
+        await Task.Run(() => model.Search(filter, token), token);
+        page = 0;
+        Render();
+        message.Text = $"匹配 {model.Rows.Count} 个文件。已选项目会跨搜索保留。";
+    }
+
     private void Navigate(string folder)
     {
-        try { browser!.Navigate(folder); page = 0; Render(); }
+        try { browser!.Navigate(folder); search.Text = ""; page = 0; Render(); message.Text = "已返回目录，保留原有选择。"; }
         catch (Exception error) { message.Text = error.Message; }
     }
 
@@ -194,6 +222,8 @@ internal sealed class ArchiveToolsPage : ContentPage
         entries.Clear();
         int pages = Math.Max(1, (model.Rows.Count + PageSize - 1) / PageSize);
         location.Text = $"{Path.GetFileName(archive!.Path)}/{model.Folder}  ·  {page + 1}/{pages} 页";
+        select.Text = model.Searching ? "全选匹配项" : "全选本目录";
+        if (model.Searching) location.Text += $" · {model.Rows.Count} 个匹配";
         up.IsEnabled = model.Folder.Length != 0;
         previous.IsEnabled = page > 0;
         next.IsEnabled = page + 1 < pages;

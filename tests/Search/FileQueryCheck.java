@@ -15,6 +15,14 @@ public final class FileQueryCheck {
         check("", false, true, "[1].txt", false);
         check("", false, false, "[1].txt", true);
         check("*a*b?c", false, false, "1a2a3b4c", true);
+        String name="讲义 日本語.ZIP";
+        if(!new FileQuery("^讲义 (日本語|英文)\\.zip$",false,true,true).matches(name,name)
+            || new FileQuery("\\.zip$",true,false,true).matches(name,name)
+            || !new FileQuery("日本",false,false,true).matches(name,name)
+            || !new FileQuery("\\.\\d{3}$",false,true,true).matches("a.001","a.001")
+            || new FileQuery(".*",false,true,true).matches("a.txt","a.txt"))throw new AssertionError("regex");
+        try { new FileQuery("[",false,false,true); throw new AssertionError("invalid regex"); }
+        catch(java.util.regex.PatternSyntaxException expected) { }
         System.out.println("Android filename search passed");
     }
 }

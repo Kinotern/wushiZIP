@@ -1,4 +1,5 @@
 using System.IO.Enumeration;
+using System.Text.RegularExpressions;
 
 namespace WushiZip.Search;
 
@@ -8,24 +9,44 @@ public sealed record SearchHit(string FullPath, long Bytes, DateTime Modified)
     public string Name => Path.GetFileName(FullPath);
     public string Parent => Path.GetDirectoryName(FullPath) ?? "";
     public string Size => Folder ? "文件夹" : Bytes < 1024 ? $"{Bytes} B" : Bytes < 1048576 ? $"{Bytes / 1024d:N1} KiB" : $"{Bytes / 1048576d:N1} MiB";
+    public string Metadata => $"{Size}  ·  {Modified:yyyy-MM-dd HH:mm}";
     public override string ToString() => $"{Name}   ·   {Size}     {Parent}";
 }
 
-public sealed record SearchFilter(string Text, bool MatchPath = false, bool CaseSensitive = false,
-    bool ArchivesOnly = false, bool FilesOnly = false)
+public sealed class SearchFilter(string Text, bool MatchPath = false, bool CaseSensitive = false,
+    bool ArchivesOnly = false, bool FilesOnly = false, bool UseRegex = false)
 {
     private static readonly HashSet<string> Archives = new(StringComparer.OrdinalIgnoreCase)
     {
         ".zip", ".zipx", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".txz", ".bz2", ".tbz2", ".zst", ".lz4", ".lz", ".lz5", ".liz", ".br", ".lpaq1",
         ".enc", ".mp4", ".mkv", ".001", ".iso", ".cab", ".apk", ".jar", ".exe", ".wim", ".arj", ".cpio"
     };
-    private readonly string[] terms = Text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    public bool Matches(SearchHit hit)
+    public const string RegexHint = @"正则示例：\.(zip|7z)$";
+    private readonly string[] terms = UseRegex ? [] : Text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private readonly Lazy<Regex>? pattern = UseRegex ? new(() => CreateRegex(Text, CaseSensitive)) : null;
+
+    private static Regex CreateRegex(string expression, bool exact)
     {
-        if (hit.Folder && (FilesOnly || ArchivesOnly)) return false;
-        var path = hit.FullPath.AsSpan();
-        if (ArchivesOnly && !Archives.Contains(Path.GetExtension(hit.FullPath))) return false;
+        if (expression.Length > 1024) throw new ArgumentException("正则表达式不能超过 1024 个字符。");
+        var options = RegexOptions.CultureInvariant | (exact ? RegexOptions.None : RegexOptions.IgnoreCase);
+        try { return new Regex(expression, options, TimeSpan.FromMilliseconds(100)); }
+        catch (RegexParseException ex) { throw new ArgumentException($"正则表达式有误（位置 {ex.Offset}），请检查括号、转义符和量词。", ex); }
+    }
+
+    // Validate even for an empty folder. Compile once, on the search worker.
+    public void Validate() { _ = pattern?.Value; }
+    public bool Matches(SearchHit hit) => Matches(hit.FullPath, hit.Folder);
+    public bool Matches(string fullPath, bool folder)
+    {
+        if (folder && (FilesOnly || ArchivesOnly)) return false;
+        var path = fullPath.AsSpan();
+        if (ArchivesOnly && !Archives.Contains(Path.GetExtension(fullPath))) return false;
         var target = MatchPath ? path : Path.GetFileName(path);
+        if (pattern != null)
+        {
+            try { return pattern.Value.IsMatch(target); }
+            catch (RegexMatchTimeoutException ex) { throw new ArgumentException("正则匹配超时，请简化表达式。", ex); }
+        }
         foreach (var term in terms)
         {
             bool match = term.AsSpan().ContainsAny('*','?')
@@ -82,6 +103,7 @@ public sealed class FileIndex : IDisposable
     }
     public Task SearchAsync(SearchFilter filter, int limit, IProgress<SearchResults> progress, CancellationToken cancel) => Task.Run(async () =>
     {
+        filter.Validate();
         int cursor = 0, scanned = 0, total = 0;
         List<SearchHit> hits = [];
         while (true)
@@ -96,6 +118,7 @@ public sealed class FileIndex : IDisposable
                 cancel.ThrowIfCancellationRequested();
                 foreach (var hit in batch)
                 {
+                    cancel.ThrowIfCancellationRequested();
                     if (!filter.Matches(hit)) continue;
                     total++;
                     if (hits.Count < limit) hits.Add(hit);
@@ -139,7 +162,10 @@ public sealed class SearchSession(Action<SearchResults> display, Action<string> 
             }), current.Token);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { if (active == current) error(ex.Message); }
+        catch (Exception ex)
+        {
+            if (active == current) { generation++; error(ex.Message); }
+        }
         finally { if (active == current) active = null; }
     }
     public void Dispose()

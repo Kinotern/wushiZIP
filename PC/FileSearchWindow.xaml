@@ -10,7 +10,7 @@
   <TextBox x:Name="Query" Grid.Row="1" Margin="0,12,0,8" FontSize="16"/>
   <WrapPanel Grid.Row="2" Margin="0,0,0,12">
    <CheckBox x:Name="Recursive" IsChecked="True" Content="包含子目录"/><CheckBox x:Name="Archives" Content="常见归档 / 视频"/><CheckBox x:Name="PathMode" Content="匹配完整路径"/><CheckBox x:Name="MatchCase" Content="区分大小写"/>
-   <TextBlock Text="示例：课程 *.zip  ·  分卷.00?" Foreground="#64748B"/>
+   <CheckBox x:Name="RegexMode" Content="正则表达式"/><TextBlock x:Name="Example" Text="示例：课程 *.zip  ·  分卷.00?" Foreground="#64748B"/>
   </WrapPanel>
   <DataGrid x:Name="Results" Grid.Row="3" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column" CanUserAddRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF2F7" BorderBrush="#CBD5E1" Background="White" RowHeight="33" SelectionMode="Extended" SelectionUnit="FullRow">
    <DataGrid.Columns>

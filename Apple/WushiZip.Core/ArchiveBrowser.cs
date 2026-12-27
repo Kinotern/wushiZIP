@@ -1,3 +1,5 @@
+using WushiZip.Search;
+
 namespace WushiZip.Core;
 
 /// <summary>Directory view over catalog metadata, including folders omitted by ZIP writers.</summary>
@@ -8,6 +10,7 @@ public sealed class ArchiveBrowser
     private readonly HashSet<string> selected = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> rowIndices = new(StringComparer.Ordinal);
     private Row[] rows = [];
+    public bool Searching { get; private set; }
     public int SelectedCount => selected.Count;
     public int Count => items.Count;
     public string Folder { get; private set; } = "";
@@ -34,10 +37,43 @@ public sealed class ArchiveBrowser
             else if (!directory || !row.Directory) throw new IOException("归档中存在重名文件或路径冲突：" + path);
             rows[path] = row with { Count = row.Count + 1, Selected = row.Selected + (selected.Contains(item.Path) ? 1 : 0), Encrypted = row.Encrypted || item.Encrypted };
         }
-        this.rows = rows.Values.OrderByDescending(row => row.Directory).ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        SetRows(rows.Values.OrderByDescending(row => row.Directory).ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+        Folder = folder;
+        Searching = false;
+    }
+
+    // Match metadata only. Keep the current folder and selection when clearing a search.
+    public void Search(SearchFilter filter, CancellationToken token)
+    {
+        filter.Validate();
+        string prefix = Folder.Length == 0 ? "" : Folder + "/";
+        var matches = new List<Row>();
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item.Directory || !item.Path.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            string relative = item.Path[prefix.Length..];
+            if (!filter.Matches(relative, false)) continue;
+            if (!paths.Add(item.Path)) throw new IOException("归档中存在重名文件：" + item.Path);
+            matches.Add(new(item.Path, relative, false, item.Size, item.Encrypted, 1, selected.Contains(item.Path) ? 1 : 0));
+        }
+        token.ThrowIfCancellationRequested();
+        SetRows(matches.ToArray());
+        Searching = true;
+    }
+
+    public void SelectVisible()
+    {
+        if (!Searching) { Select(Folder, true); return; }
+        foreach (var row in rows) Select(row.Path, true);
+    }
+
+    private void SetRows(Row[] updated)
+    {
+        rows = updated;
         rowIndices.Clear();
         for (int i = 0; i < this.rows.Length; i++) rowIndices.Add(this.rows[i].Path, i);
-        Folder = folder;
     }
 
     public void Select(string path, bool value)

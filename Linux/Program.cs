@@ -68,13 +68,14 @@ internal sealed class SearchWindow : Workspace
     private readonly CheckBox recursive = new() { Content = "包含子目录", IsChecked = true };
     private readonly CheckBox archive = new() { Content = "常见归档 / 视频" };
     private readonly CheckBox path = new() { Content = "匹配路径" };
+    private readonly CheckBox regex = new() { Content = "正则表达式" };
     private readonly CheckBox exact = new() { Content = "区分大小写" };
     private readonly ListBox results = new() { SelectionMode = SelectionMode.Multiple };
-    private readonly TextBlock status = new();
+    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly SearchSession session;
     public SearchWindow()
     {
-        Title = "查找文件 · wushiZIP"; Width = 820; Height = 560; MinWidth = 710; MinHeight = 400;
+        Title = "查找文件 · wushiZIP"; Width = 820; Height = 560; MinWidth = 780; MinHeight = 400;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         session = new(r =>
         {
@@ -89,18 +90,19 @@ internal sealed class SearchWindow : Workspace
         void Filter()
         {
             results.ItemsSource = null;
+            query.Watermark = regex.IsChecked == true ? SearchFilter.RegexHint : "输入文件名或通配符，例如：课程 *.zip";
             status.Text = "正在查找…";
-            session.Filter(new(query.Text ?? "", path.IsChecked == true, exact.IsChecked == true, archive.IsChecked == true));
+            session.Filter(new(query.Text ?? "", path.IsChecked == true, exact.IsChecked == true, archive.IsChecked == true, UseRegex: regex.IsChecked == true));
         }
         void Reload() { session.Reset([root.Text!], recursive.IsChecked == true); Filter(); }
         void Accept() { if (results.SelectedItems!.Count > 0) Close(results.SelectedItems.Cast<SearchHit>().Select(h => h.FullPath).ToArray()); }
         Content = Layout("Auto,Auto,Auto,*,Auto,Auto",root,query,
             Row(ActionButton("选择目录", async () => { if (await ChooseFolder() is string folder) { root.Text = folder; Reload(); } }),
-                ActionButton("刷新", Reload),recursive,archive,path,exact), results,status,
+                ActionButton("刷新", Reload),recursive,archive,path,exact,regex), results,status,
             Row(ActionButton("添加所选", Accept, true), ActionButton("取消", () => Close())));
         query.TextChanged += (_, _) => Filter();
         recursive.Click += (_, _) => Reload();
-        foreach (var box in new[] { archive, path, exact }) box.Click += (_, _) => Filter();
+        foreach (var box in new[] { archive, path, exact, regex }) box.Click += (_, _) => Filter();
         Opened += (_, _) => { query.Focus(); Reload(); };
         Closed += (_, _) => session.Dispose();
     }

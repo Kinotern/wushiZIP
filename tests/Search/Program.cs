@@ -19,6 +19,18 @@ try
         var result = await end.Task.WaitAsync(timeout.Token);
         if (result.Total != count || result.Hits.Count != Math.Min(count, limit)) throw new Exception($"{filter}: {result.Total} vs {count}");
     }
+    await Check(new(@"^讲义 (日本語|英文)\.zip$", UseRegex:true), 1);
+    await Check(new(@"\.zip$", CaseSensitive:true, UseRegex:true), 0);
+    await Check(new(@"课程[\\/]讲义", MatchPath:true, UseRegex:true), 1);
+    await Check(new(@"\.\d{3}$", ArchivesOnly:true, UseRegex:true), 1);
+    await Check(new(@"\.txt$", ArchivesOnly:true, UseRegex:true), 0);
+    await Check(new(@"^\[1\]", UseRegex:true), 1);
+    await Check(new(@"日本", UseRegex:true), 1);
+    foreach (var invalid in new[] { "[", new string('a', 1025) })
+    {
+        try { await Check(new(invalid, UseRegex:true), 0); throw new Exception("Invalid regex accepted"); }
+        catch (ArgumentException ex) when (ex.Message.Contains("正则")) { }
+    }
     await Check(new("日本 *.zip"), 1);
     await Check(new("*.zip",CaseSensitive:true), 0);
     await Check(new("课程",MatchPath:true,FilesOnly:true), 2);

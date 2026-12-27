@@ -94,6 +94,16 @@ try
     File.WriteAllBytes(source, bytes);
     var browser = new ArchiveBrowser(await ArchiveService.ListAsync(source, null));
     Check(browser.Rows.Count == 2 && browser.Rows.All(row => row.Directory), "implicit folders");
+    browser.Navigate("文档");
+    browser.Search(new(@"^sub/(second|third)\.TXT$", MatchPath: true, UseRegex: true), default);
+    Check(browser.Rows.Count == 2 && browser.Rows.All(r => r.Name.StartsWith("sub/")), "archive regex search respects folder scope");
+    browser.SelectVisible();
+    browser.Search(new("第一*"), default);
+    Check(browser.Rows.Count == 1 && browser.SelectedCount == 2 && browser.Rows[0].Selected == 0, "archive search selection persists");
+    await Expect<ArgumentException>(() => Task.Run(() => browser.Search(new("[", UseRegex:true), default)));
+    Check(browser.Rows.Single().Name == "第一.txt", "invalid archive regex preserves view");
+    browser.Navigate("");
+    browser.Select("", false);
     browser.Select("文档", true);
     browser.Navigate("文档/sub");
     browser.Select("文档/sub/second.txt", false);

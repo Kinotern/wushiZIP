@@ -8,6 +8,8 @@ wushiZIP runs on Windows, Linux and Android. The iOS and macOS (Mac Catalyst) po
 
 ## File search and Linux
 
+Enable **Regular expression** (正则表达式) to treat the full query, including spaces, as one pattern. Try `\.(zip|7z|rar)$` for archives or `\.\d{3}$` for numbered volumes. Patterns are case insensitive by default and limited to 1,024 characters. Android uses Java Pattern; the other platforms use .NET Regex. On iOS and macOS, you can also search within the current archive folder and its descendants, select all matches and export them. Selections persist across searches.
+
 Press **Ctrl+F** in the Windows extraction, compression or checksum window. On Linux, choose Find files. Select a folder on Android, iOS or macOS using the system picker. Combine terms with spaces, e.g. `lecture *.zip`. Wildcards match the whole name; simple terms match substrings. Toggle subfolders, archive filtering, path and case sensitivity. Search reads metadata only. Refresh the in-memory index to pick up changes. Narrow your query beyond 2,000 displayed results on Windows/Linux or 500 on Apple/Android.
 
 **wushiZIP-linux-amd64** contains a self-contained Ubuntu 24.04 x86-64 desktop package for search, archive listing, compression, split volumes, extraction and checksums. Install with `sudo apt install ./wushizip_*_amd64.deb` and launch `wushizip`. Build with .NET 11, Python 3, GCC/G++ and dpkg via `bash Linux/package.sh`.
