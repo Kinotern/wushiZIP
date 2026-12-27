@@ -8,6 +8,8 @@ wushiZIP runs on Windows and Android. The iOS and macOS (Mac Catalyst) ports sha
 
 ## GitHub Actions
 
+Optional iOS device signing on master: configure IOS_P12_B64, IOS_P12_PASSWORD and IOS_PROFILE_B64 as repository secrets. Use a Base64-encoded P12 including the private key, its password, and a Base64-encoded development or ad hoc profile for com.wushizip.apple. Only registered devices can install **wushiZIP-ios-arm64-signed**.
+
 Push to master, open a pull request or select **Run workflow** in [Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml). Download the standalone Windows setup EXE, Android ARM64 preview APK, macOS DMGs (Apple silicon and Intel, ad-hoc signed, not notarized) and unsigned iOS device IPA under **Artifacts**. The IPA requires an Apple certificate and provisioning profile before installation. The combined **wushiZIP-all-platforms** download includes SHA256SUMS.txt.
 
 The preview uses a separate application ID and a new signing key per run. Back up its data before uninstalling an older preview. On master, the android-release environment can also provide ANDROID_KEYSTORE_B64 (Base64 of the original P12/JKS), ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Partial configuration or a certificate mismatch fails the release step without removing the preview.

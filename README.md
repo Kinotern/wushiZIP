@@ -13,7 +13,7 @@ wushiZIP 提供 Windows 和 Android 客户端，iOS 与 macOS（Mac Catalyst）�
 - **wushiZIP-windows-x64**：包含程序和运行依赖的单文件安装器 wushiZIP-Setup.exe，上传前验证安装、升级和归档后端。
 - **wushiZIP-android-arm64-preview**：独立包名的可安装测试版。每次构建使用临时签名，更换版本时可能需要先卸载旧测试版，注意备份应用内数据。
 - **wushiZIP-android-arm64-signed**：仅 master 使用 android-release 环境的 ANDROID_KEYSTORE_B64（原始 P12/JKS 文件的 Base64）、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD。缺少全部配置时仅生成测试版；部分缺失、签名或证书校验失败会报错。
-- **wushiZIP-ios-arm64-unsigned**：iPhone 真机 IPA，需要匹配的 Apple 证书和设备描述文件重新签名后安装。
+- **wushiZIP-ios-arm64-unsigned**：iPhone 真机 IPA，需重新签名。按 [Apple 签名说明](Apple/README.md) 配置证书和设备描述文件后，master 额外生成 **wushiZIP-ios-arm64-signed**，供已登记设备安装。
 - **wushiZIP-mac-dmg**：Apple 芯片用 arm64，Intel 用 x64；本地签名，未公证。
 
 **wushiZIP-all-platforms** 汇集四端可用包及 SHA256SUMS.txt。正式 Android 签名失败不影响已验证的测试版。
