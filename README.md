@@ -8,7 +8,15 @@ wushiZIP 提供 Windows 和 Android 客户端，iOS 与 macOS（Mac Catalyst）�
 
 ## GitHub Actions
 
-提交进入 GitHub 后，打开 **Actions → Build wushiZIP → Run workflow**。工作流也在推送到 `master` 或开启拉取请求时运行。Windows、Android 和 Apple 作业并行运行。Windows 生成主程序和单文件安装器，并测试安装、升级与归档后端。master 的 Android 包沿用项目签名并核验证书，PR 生成对齐的未签名 APK。Apple 生成 ARM64/x64 Mac DMG 和 iOS 真机未签名 IPA。各平台产物出现在同一次运行页面的 **Artifacts** 区域；全部构建成功后，另提供 **wushiZIP-all-platforms** 合集。
+推送到 master、开启拉取请求，或在 [Actions → Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml) 中点 **Run workflow**。四端并行构建，在运行页面的 **Artifacts** 区域分别下载：
+
+- **wushiZIP-windows-x64**：包含程序和运行依赖的单文件安装器 wushiZIP-Setup.exe，上传前验证安装、升级和归档后端。
+- **wushiZIP-android-arm64-preview**：独立包名的可安装测试版。每次构建使用临时签名，更换版本时可能需要先卸载旧测试版，注意备份应用内数据。
+- **wushiZIP-android-arm64-signed**：仅 master 使用 android-release 环境的 ANDROID_KEYSTORE_B64（原始 P12/JKS 文件的 Base64）、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD。缺少全部配置时仅生成测试版；部分缺失、签名或证书校验失败会报错。
+- **wushiZIP-ios-arm64-unsigned**：iPhone 真机 IPA，需要匹配的 Apple 证书和设备描述文件重新签名后安装。
+- **wushiZIP-mac-dmg**：Apple 芯片用 arm64，Intel 用 x64；本地签名，未公证。
+
+**wushiZIP-all-platforms** 汇集四端可用包及 SHA256SUMS.txt。正式 Android 签名失败不影响已验证的测试版。
 
 Windows 应用源码在 [PC](PC/)，安装器在 [installer](installer/)，Android 源码在 [android](android/)。当前开发基于作者 1.7.0 源码。历史版本可通过 [1.4.0](https://github.com/Wugitshi/wushiZIP/tree/1.4.0)、[1.6.0](https://github.com/Wugitshi/wushiZIP/tree/1.6.0) 和 [1.7.0](https://github.com/Wugitshi/wushiZIP/tree/1.7.0) 标签查阅；1.7.0 标签中也保存了早期发布及验收脚本。
 

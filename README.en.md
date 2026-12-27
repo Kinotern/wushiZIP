@@ -8,7 +8,9 @@ wushiZIP runs on Windows and Android. The iOS and macOS (Mac Catalyst) ports sha
 
 ## GitHub Actions
 
-Open **Actions → Build wushiZIP → Run workflow**. The workflow also runs on pushes to `master` and on pull requests. Windows, Android, and Apple jobs run in parallel. Windows builds the application and standalone installer and checks installation, upgrades, and archive backends. Android builds on master use the project signing key and verify the certificate; pull requests produce aligned, unsigned APKs. Apple produces ARM64/x64 Mac DMGs and an unsigned iOS device IPA. Download individual packages from the same run’s **Artifacts** section. When all builds succeed, **wushiZIP-all-platforms** provides a combined download.
+Push to master, open a pull request or select **Run workflow** in [Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml). Download the standalone Windows setup EXE, Android ARM64 preview APK, macOS DMGs (Apple silicon and Intel, ad-hoc signed, not notarized) and unsigned iOS device IPA under **Artifacts**. The IPA requires an Apple certificate and provisioning profile before installation. The combined **wushiZIP-all-platforms** download includes SHA256SUMS.txt.
+
+The preview uses a separate application ID and a new signing key per run. Back up its data before uninstalling an older preview. On master, the android-release environment can also provide ANDROID_KEYSTORE_B64 (Base64 of the original P12/JKS), ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Partial configuration or a certificate mismatch fails the release step without removing the preview.
 
 The Windows application is in [PC](PC/), the installer in [installer](installer/), and the Android application in [android](android/). Current development is based on the author’s 1.7.0 source. Historical versions are available through the [1.4.0](https://github.com/Wugitshi/wushiZIP/tree/1.4.0), [1.6.0](https://github.com/Wugitshi/wushiZIP/tree/1.6.0), and [1.7.0](https://github.com/Wugitshi/wushiZIP/tree/1.7.0) tags. The 1.7.0 tag also preserves earlier release and acceptance scripts.
 

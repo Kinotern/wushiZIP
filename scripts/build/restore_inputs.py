@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
 
@@ -28,8 +30,17 @@ def restore(root, base, item):
     url = base + quote(item["source"])
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
         downloaded = Path(temp) / path.name
-        with urlopen(url, timeout=90) as response, downloaded.open("wb") as data:
-            shutil.copyfileobj(response, data)
+        for attempt in range(4):
+            try:
+                with urlopen(url, timeout=90) as response, downloaded.open("wb") as data:
+                    shutil.copyfileobj(response, data)
+                break
+            except (URLError, TimeoutError) as error:
+                if isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+                if attempt == 3:
+                    raise
+                time.sleep(2 ** attempt)
         if digest(downloaded) != item["sha256"]:
             raise ValueError(f"Build input checksum mismatch: {item['path']}")
         downloaded.replace(path)
