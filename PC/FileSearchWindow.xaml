@@ -1,0 +1,30 @@
+<Window x:Class="WushiZip.FileSearchWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="wushiZIP · 查找文件" Width="920" Height="620" MinWidth="740" MinHeight="410" WindowStartupLocation="CenterOwner" Background="#F3F6FB" FontFamily="Microsoft YaHei UI" FontSize="13" Icon="app.ico">
+ <Grid Margin="20">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <DockPanel>
+   <Button DockPanel.Dock="Right" Content="刷新索引" Click="Refresh" Margin="8,0,0,0"/>
+   <Button DockPanel.Dock="Right" Content="选择目录" Click="Choose" Margin="8,0,0,0"/>
+   <ComboBox x:Name="Scope" IsEditable="True" VerticalContentAlignment="Center" ToolTip="输入目录后按 Enter"/>
+  </DockPanel>
+  <TextBox x:Name="Query" Grid.Row="1" Margin="0,12,0,8" FontSize="16"/>
+  <WrapPanel Grid.Row="2" Margin="0,0,0,12">
+   <CheckBox x:Name="Recursive" IsChecked="True" Content="包含子目录"/><CheckBox x:Name="Archives" Content="常见归档 / 视频"/><CheckBox x:Name="PathMode" Content="匹配完整路径"/><CheckBox x:Name="MatchCase" Content="区分大小写"/>
+   <TextBlock Text="示例：课程 *.zip  ·  分卷.00?" Foreground="#64748B"/>
+  </WrapPanel>
+  <DataGrid x:Name="Results" Grid.Row="3" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column" CanUserAddRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF2F7" BorderBrush="#CBD5E1" Background="White" RowHeight="33" SelectionMode="Extended" SelectionUnit="FullRow">
+   <DataGrid.Columns>
+    <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="2*"/>
+    <DataGridTextColumn Header="所在目录" Binding="{Binding Parent}" Width="3*"/>
+    <DataGridTextColumn Header="大小" Binding="{Binding Size}" SortMemberPath="Bytes" Width="105"/>
+    <DataGridTextColumn Header="修改时间" Binding="{Binding Modified, StringFormat=yyyy-MM-dd HH:mm}" Width="145"/>
+   </DataGrid.Columns>
+  </DataGrid>
+  <DockPanel Grid.Row="4" Margin="0,14,0,0">
+   <Button DockPanel.Dock="Right" Content="添加所选" Click="Accept" Background="#2563EB" Foreground="White" Margin="0"/>
+   <Button DockPanel.Dock="Right" Content="定位文件" Click="Reveal"/>
+   <Button DockPanel.Dock="Right" Content="复制路径" Click="CopyPaths"/>
+   <TextBlock x:Name="Status" VerticalAlignment="Center" Foreground="#475569" TextWrapping="Wrap"/>
+  </DockPanel>
+ </Grid>
+</Window>

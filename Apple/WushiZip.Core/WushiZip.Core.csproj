@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../PC/CompressionRules.cs" Link="Shared/CompressionRules.cs" />
+    <Compile Include="../../PC/FileSearch.cs" Link="Shared/FileSearch.cs" />
     <InternalsVisibleTo Include="WushiZip.Tests" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <PackageReference Include="SharpZipLib" Version="1.4.2" />

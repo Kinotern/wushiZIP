@@ -23,6 +23,10 @@ public partial class MainWindow : Window
     public MainWindow(IEnumerable<string>? input = null, bool auto = false, bool fromPasswordBook = false,bool outputBesideSource=false)
     {
         this.outputBesideSource=outputBesideSource;
+        PreviewKeyDown += (sender, e) =>
+        {
+            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; SearchFiles(this, e); }
+        };
         InitializeComponent(); FilesGrid.ItemsSource = rows;
         string version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "";
         VersionLabel.Text = "v" + version;
@@ -77,6 +81,10 @@ public partial class MainWindow : Window
         if(selected.Length==0){StatusText.Text="请先选中需要单独设置密码的文件；也可把文件拖到上方列表添加。";FilesGrid.AllowDrop=true;FilesGrid.Focus();return;}
         var dialog=new FilePasswordWindow(selected.Length==1?selected[0].Name:$"已选 {selected.Length} 个文件",selected[0].PasswordOptions){Owner=this};
         if(dialog.ShowDialog()==true)foreach(var row in selected){row.PasswordOptions=dialog.PasswordOptions;row.Status="等待处理";}
+    }
+    private void SearchFiles(object sender, RoutedEventArgs e)
+    {
+        if (!busy && FileSearchWindow.Pick(this) is { Length: > 0 } paths) AddInputs(paths);
     }
     private void AddFiles(object sender,RoutedEventArgs e) { var dialog=new OpenFileDialog { Multiselect=true,Title="选择压缩包、隐写文件或 ENC",Filter="所有文件|*.*" }; if(dialog.ShowDialog(this)==true)AddInputs(dialog.FileNames); }
     private void AddFolder(object sender,RoutedEventArgs e) { var dialog=new OpenFolderDialog { Title="选择文件夹（添加该目录中的压缩及隐写文件）" }; if(dialog.ShowDialog(this)==true)AddInputs([dialog.FolderName]); }
@@ -195,7 +203,7 @@ public partial class MainWindow : Window
     private void ConfigureRename(object sender,RoutedEventArgs e){if(!busy)new RenameSettingsWindow(settings){Owner=this}.ShowDialog();}
     private void SetBusy(bool value)
     {
-        busy=value;CompressButton.IsEnabled=ChecksumButton.IsEnabled=FilePasswordButton.IsEnabled=!value;AddButton.IsEnabled=FolderButton.IsEnabled=ClearButton.IsEnabled=StartButton.IsEnabled=!value;
+        busy=value;CompressButton.IsEnabled=ChecksumButton.IsEnabled=FilePasswordButton.IsEnabled=!value;SearchButton.IsEnabled=AddButton.IsEnabled=FolderButton.IsEnabled=ClearButton.IsEnabled=StartButton.IsEnabled=!value;
         OutputBox.IsEnabled=Password.IsEnabled=EncPassword.IsEnabled=RecursiveBox.IsEnabled=OpenAfterBox.IsEnabled=UseBookBox.IsEnabled=SavePasswordsBox.IsEnabled=!value;
         DeleteOriginalBox.IsEnabled=FinalFilesOnlyBox.IsEnabled=!value;
         CancelButton.Visibility=value?Visibility.Visible:Visibility.Collapsed;

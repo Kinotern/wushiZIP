@@ -4,11 +4,19 @@
 
 当前整理版为 **1.7.1**，对应标签 [v1.7.1](https://github.com/Kinotern/wushiZIP/tree/v1.7.1)。此版本基于作者 1.7.0 源码完成目录、发布入口及云端构建整理。
 
-wushiZIP 提供 Windows 和 Android 客户端，iOS 与 macOS（Mac Catalyst）正在移植。参见[四端功能对照](Apple/平台对照.md)和 [Apple 构建说明](Apple/README.md)。
+开发分支支持 Windows、Android、iOS、macOS（Mac Catalyst）和 Linux 桌面。参见[四端功能对照](Apple/平台对照.md)和 [Apple 构建说明](Apple/README.md)。
+
+## 查找文件
+
+- Windows：在解压、压缩或校验码窗口按 **Ctrl+F**。默认检索用户目录，可改为指定目录或全部本地磁盘。双击添加，也可多选、定位文件和复制路径。
+- Android：点击 **查找文件 · 选择搜索目录**，在系统选择器中授权文件夹，设置条件后点「查找」，勾选文件并添加。iOS 和 macOS 从「查找文件 · 选择目录」进入，只导入选中的文件。
+- Linux：点击「查找文件」，选中结果加入列表。可压缩、分卷、解压、查看归档目录和计算校验码。Linux 目前不创建 Windows 自解压程序。
+
+多个关键词用空格分隔，需全部命中。普通词为包含匹配，带 `*` / `?` 的词匹配整个名称，例如 `课程 *.zip` 或 `*.00?`。支持匹配路径、区分大小写、子目录和常见归档筛选。只搜索文件名和路径，不扫描文件内容。桌面索引仅保留在查找窗口内，文件变化后点「刷新」。Windows 和 Linux 显示前 2000 项，Android 和 Apple 显示前 500 项，结果过多时请缩小范围。
 
 ## GitHub Actions
 
-推送到 master、开启拉取请求，或在 [Actions → Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml) 中点 **Run workflow**。四端并行构建，在运行页面的 **Artifacts** 区域分别下载：
+推送到 master、开启拉取请求，或在 [Actions → Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml) 中点 **Run workflow**。五端并行构建，在运行页面的 **Artifacts** 区域分别下载：
 
 - **wushiZIP-windows-x64**：包含程序和运行依赖的单文件安装器 wushiZIP-Setup.exe，上传前验证安装、升级和归档后端。
 - **wushiZIP-android-arm64-preview**：独立包名的可安装测试版。每次构建使用临时签名，更换版本时可能需要先卸载旧测试版，注意备份应用内数据。
@@ -16,7 +24,9 @@ wushiZIP 提供 Windows 和 Android 客户端，iOS 与 macOS（Mac Catalyst）�
 - **wushiZIP-ios-arm64-unsigned**：iPhone 真机 IPA，需重新签名。按 [Apple 签名说明](Apple/README.md) 配置证书和设备描述文件后，master 额外生成 **wushiZIP-ios-arm64-signed**，供已登记设备安装。
 - **wushiZIP-mac-dmg**：Apple 芯片用 arm64，Intel 用 x64；本地签名，未公证。
 
-**wushiZIP-all-platforms** 汇集四端可用包及 SHA256SUMS.txt。正式 Android 签名失败不影响已验证的测试版。
+- **wushiZIP-linux-amd64**：Ubuntu 24.04 x86-64 的自包含 DEB。下载解包后执行 `sudo apt install ./wushizip_*_amd64.deb`，从桌面菜单或 `wushizip` 启动。源码打包使用 .NET 11、Python 3、GCC/G++ 和 dpkg，运行 `bash Linux/package.sh`。
+
+**wushiZIP-all-platforms** 汇集五端可用包及 SHA256SUMS.txt。正式 Android 签名失败不影响已验证的测试版。
 
 Windows 应用源码在 [PC](PC/)，安装器在 [installer](installer/)，Android 源码在 [android](android/)。当前开发基于作者 1.7.0 源码。历史版本可通过 [1.4.0](https://github.com/Wugitshi/wushiZIP/tree/1.4.0)、[1.6.0](https://github.com/Wugitshi/wushiZIP/tree/1.6.0) 和 [1.7.0](https://github.com/Wugitshi/wushiZIP/tree/1.7.0) 标签查阅；1.7.0 标签中也保存了早期发布及验收脚本。
 

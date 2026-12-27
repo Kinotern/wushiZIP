@@ -14,6 +14,10 @@ public partial class CompressionWindow : Window
 
     public CompressionWindow(IEnumerable<string>? input = null)
     {
+        PreviewKeyDown += (sender, e) =>
+        {
+            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; SearchFiles(this, e); }
+        };
         InitializeComponent();
         Inputs.ItemsSource = files;
         PasswordEncoding.ItemsSource = EncodingCatalog.All;
@@ -30,6 +34,10 @@ public partial class CompressionWindow : Window
         FormatHelp.Text = NanaZipIntegration.BackendDescription;
     }
 
+    private void SearchFiles(object sender, RoutedEventArgs e)
+    {
+        if (cancellation == null && FileSearchWindow.Pick(this) is { Length: > 0 } paths) AddInputPaths(paths);
+    }
     private void AddFiles(object sender, RoutedEventArgs e)
     {
         if (cancellation != null) return;

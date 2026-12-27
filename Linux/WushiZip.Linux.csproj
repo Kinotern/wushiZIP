@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>wushizip</AssemblyName>
+    <Version>1.7.1</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Apple/WushiZip.Core/WushiZip.Core.csproj" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.12" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.12" />
+    <Content Include="../android/android/project/assets/media/cover.*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../Apple/WushiZip.App/Resources/AppIcon/appicon.png" Link="wushizip.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

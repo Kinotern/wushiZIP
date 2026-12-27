@@ -121,6 +121,14 @@ public sealed partial class MainPage : ContentPage
         var heading = new Label { Text = "wushiZIP", FontSize = 30, FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#202548") };
         var subtitle = new Label { Text = "iOS / macOS · 压缩、解压和归档工具", FontSize = 14, TextColor = Color.FromArgb("#626985") };
         var addButton = MakeButton("添加文件", "#5A66E8");
+        var searchButton = MakeButton("查找文件 · 选择目录", "#313C70");
+        searchButton.Clicked += async (_, _) => await Navigation.PushAsync(new FileSearchPage(files =>
+        {
+            imports.AddRange(files);
+            RefreshFileList();
+            SetStatus($"已添加 {files.Count} 个文件。");
+        }));
+        operationButtons.Add(searchButton);
         var removeButton = MakeButton("清空列表", "#E8EAF3");
         removeButton.TextColor = Color.FromArgb("#303750");
         addButton.Clicked += async (_, _) => await AddFilesAsync();
@@ -166,7 +174,7 @@ public sealed partial class MainPage : ContentPage
             Children =
             {
                 new Label { Text = "待处理文件", FontSize = 18, FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
-                actionRow, fileList,
+                actionRow, searchButton, fileList,
                 new BoxView { HeightRequest = 1, Color = Color.FromArgb("#E9EAF1") },
                 new Label { Text = "压缩设置", FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
                 formatPicker, formatHint, levelPicker, packageSettings, outputName, compressButton,

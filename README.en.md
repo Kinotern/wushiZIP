@@ -4,13 +4,19 @@
 
 The current organized version is **1.7.1**, tagged [v1.7.1](https://github.com/Kinotern/wushiZIP/tree/v1.7.1). It builds on the author’s 1.7.0 source with the repository structure, release entry points, and cloud builds organized.
 
-wushiZIP runs on Windows and Android. The iOS and macOS (Mac Catalyst) ports share the 7-Zip ZS engine, 54 checksum algorithms, SSE v3/v4 with ten ciphers, and ZIP-based media containers. See the [platform comparison](Apple/平台对照.md) and [Apple build notes](Apple/README.md) for limitations.
+wushiZIP runs on Windows, Linux and Android. The iOS and macOS (Mac Catalyst) ports share the 7-Zip ZS engine, 54 checksum algorithms, SSE v3/v4 with ten ciphers, and ZIP-based media containers. See the [platform comparison](Apple/平台对照.md) and [Apple build notes](Apple/README.md) for limitations.
+
+## File search and Linux
+
+Press **Ctrl+F** in the Windows extraction, compression or checksum window. On Linux, choose Find files. Select a folder on Android, iOS or macOS using the system picker. Combine terms with spaces, e.g. `lecture *.zip`. Wildcards match the whole name; simple terms match substrings. Toggle subfolders, archive filtering, path and case sensitivity. Search reads metadata only. Refresh the in-memory index to pick up changes. Narrow your query beyond 2,000 displayed results on Windows/Linux or 500 on Apple/Android.
+
+**wushiZIP-linux-amd64** contains a self-contained Ubuntu 24.04 x86-64 desktop package for search, archive listing, compression, split volumes, extraction and checksums. Install with `sudo apt install ./wushizip_*_amd64.deb` and launch `wushizip`. Build with .NET 11, Python 3, GCC/G++ and dpkg via `bash Linux/package.sh`.
 
 ## GitHub Actions
 
 Optional iOS device signing on master: configure IOS_P12_B64, IOS_P12_PASSWORD and IOS_PROFILE_B64 as repository secrets. Use a Base64-encoded P12 including the private key, its password, and a Base64-encoded development or ad hoc profile for com.wushizip.apple. Only registered devices can install **wushiZIP-ios-arm64-signed**.
 
-Push to master, open a pull request or select **Run workflow** in [Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml). Download the standalone Windows setup EXE, Android ARM64 preview APK, macOS DMGs (Apple silicon and Intel, ad-hoc signed, not notarized) and unsigned iOS device IPA under **Artifacts**. The IPA requires an Apple certificate and provisioning profile before installation. The combined **wushiZIP-all-platforms** download includes SHA256SUMS.txt.
+Push to master, open a pull request or select **Run workflow** in [Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml). Download the standalone Windows setup EXE, Android ARM64 preview APK, Linux AMD64 DEB, macOS DMGs (Apple silicon and Intel, ad-hoc signed, not notarized) and unsigned iOS device IPA under **Artifacts**. The IPA requires an Apple certificate and provisioning profile before installation. The combined **wushiZIP-all-platforms** download includes SHA256SUMS.txt.
 
 The preview uses a separate application ID and a new signing key per run. Back up its data before uninstalling an older preview. On master, the android-release environment can also provide ANDROID_KEYSTORE_B64 (Base64 of the original P12/JKS), ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Partial configuration or a certificate mismatch fails the release step without removing the preview.
 

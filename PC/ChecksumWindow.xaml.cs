@@ -13,6 +13,10 @@ public partial class ChecksumWindow : Window
 
     public ChecksumWindow(IEnumerable<string>? input = null, bool calculateOnOpen = false)
     {
+        PreviewKeyDown += (sender, e) =>
+        {
+            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; SearchFiles(this, e); }
+        };
         InitializeComponent();
         Inputs.ItemsSource = files;
         ResultsGrid.ItemsSource = results;
@@ -22,6 +26,10 @@ public partial class ChecksumWindow : Window
         if (calculateOnOpen) Loaded += async (_, _) => await ViewResultsAsync();
     }
 
+    private void SearchFiles(object sender, RoutedEventArgs e)
+    {
+        if (cancellation == null && FileSearchWindow.Pick(this) is { Length: > 0 } paths) AddInputPaths(paths);
+    }
     private void AddFiles(object sender, RoutedEventArgs e)
     {
         if (cancellation != null) return;

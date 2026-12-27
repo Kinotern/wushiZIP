@@ -201,10 +201,35 @@ jobs:
           path: artifacts/apple/dist/*-SIGNED.ipa
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: Apple/global.json
+      - name: Test search and package desktop app
+        run: |
+          dotnet run --project tests/Search -c Release
+          bash Linux/package.sh
+      - name: Install and exercise desktop, search, checksums and archives
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth fonts-noto-cjk ./artifacts/linux/wushizip_*_amd64.deb
+          timeout 90s xvfb-run -a wushizip --smoke-test
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wushiZIP-linux-amd64
+          path: artifacts/linux/*.deb
+          if-no-files-found: error
+
   bundle:
     name: Bundle all platforms
-    needs: [windows, android, apple]
-    if: "!cancelled() && needs.windows.result == 'success' && needs.apple.result == 'success'"
+    needs: [windows, android, apple, linux]
+    if: "!cancelled() && needs.windows.result == 'success' && needs.apple.result == 'success' && needs.linux.result == 'success'"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v6
@@ -212,7 +237,7 @@ jobs:
           pattern: wushiZIP-*
           path: packages
           merge-multiple: true
-      - name: Check all four platforms and write checksums
+      - name: Check all five platforms and write checksums
         working-directory: packages
         run: |
           test -s wushiZIP-Setup.exe
@@ -220,7 +245,8 @@ jobs:
           test -s wushiZIP-maccatalyst-arm64.dmg
           test -s wushiZIP-maccatalyst-x64.dmg
           test -s wushiZIP-*-arm64-preview.apk
-          sha256sum *.exe *.apk *.ipa *.dmg > SHA256SUMS.txt
+          test -s wushizip_*_amd64.deb
+          sha256sum *.exe *.apk *.ipa *.dmg *.deb > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
       - uses: actions/upload-artifact@v6
         with:
