@@ -6,7 +6,7 @@ using SharpCompress.Readers;
 
 namespace WushiZip.Core;
 
-public enum ArchiveKind { Zip, ZipX, Tar, TarGzip, TarBzip2, TarXz, TarZstd, TarBrotli, TarLz4, TarLz5, TarLizard, TarLpaq1, Brotli, Lz4, Lz5, Lizard, Gzip, Bzip2, Xz, Zstd, SevenZip, Sfx, Enc, Mp4, Mp4ZArchiver, Apate, Mkv }
+public enum ArchiveKind { Zip, ZipX, Tar, TarGzip, TarBzip2, TarXz, TarZstd, TarBrotli, TarLz4, TarLz5, TarLizard, TarLpaq1, Brotli, Lz4, Lz5, Lizard, Gzip, Bzip2, Xz, Zstd, SevenZip, Sfx, Enc, Mp4, Mp4ZArchiver, Apate, Mkv, Wim }
 public enum ZipMethod { Deflate, Copy, Deflate64, BZip2, LZMA, PPMd, ZSTD, XZ }
 public sealed record ArchiveProgress(string Message, int Percent);
 
@@ -17,10 +17,24 @@ public static partial class ArchiveService
     private const int MaxEntries = 100_000;
     private const int BufferSize = 1024 * 1024;
 
+    public static bool IsZipContainer(string path) => Path.GetExtension(path).ToLowerInvariant() is
+        ".zip" or ".zipx" or ".apk" or ".jar" or ".cbz" or ".ipa" or ".epub" or ".aab" or ".apks" or ".xapk";
+
+    private static string? ExtraReader(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".cab" => "Cab", ".iso" or ".img" => "Iso", ".ar" or ".deb" or ".udeb" => "Ar",
+        ".arj" => "Arj", ".cpio" => "Cpio", ".lzh" or ".lha" => "Lzh", ".rpm" => "Rpm",
+        ".xar" or ".pkg" or ".xip" => "Xar", ".dmg" => "Dmg", ".hfs" or ".hfsx" => "HFS", ".apfs" => "APFS",
+        ".ext" or ".ext2" or ".ext3" or ".ext4" => "Ext", ".sfs" or ".squashfs" => "SquashFS", _ => null
+    };
+
+    private static bool NativeReader(string path) => Path.GetExtension(path).ToLowerInvariant() is ".7z" or ".wim" or ".esd" || ExtraReader(path) != null;
+
     public static string Extension(ArchiveKind kind) => kind switch
     {
         ArchiveKind.Zip => ".zip",
         ArchiveKind.ZipX => ".zipx",
+        ArchiveKind.Wim => ".wim",
         ArchiveKind.Xz => ".xz",
         ArchiveKind.TarXz => ".tar.xz",
         ArchiveKind.TarLpaq1 => ".tar.lpaq1",
@@ -174,11 +188,10 @@ public static partial class ArchiveService
             return await ExtractAsync(payload, destinationDirectory, progress, cancellationToken, password, selection, zipPasswordCodePage);
         }
         string name = Path.GetFileName(source);
-        bool zip = name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        bool zip = IsZipContainer(name);
         string? tarFormat = TarCompression(name.ToLowerInvariant());
         bool tar = tarFormat != null;
-        bool sevenZip = name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase);
-        zip |= name.EndsWith(".zipx", StringComparison.OrdinalIgnoreCase);
+        bool sevenZip = NativeReader(name);
         bool rawCompressed = !tar && IsRawCompressionFormat(name);
         bool sharpReaderFormat = !zip && !tar && !sevenZip && !rawCompressed && IsSharpReaderFormat(name);
         if (!zip && !tar && !sevenZip && !sharpReaderFormat && !rawCompressed)
@@ -358,7 +371,7 @@ public static partial class ArchiveService
         return candidate;
     }
 
-    private static string SafeTarget(string root, string entryName)
+    internal static string SafeTarget(string root, string entryName)
     {
         string normalized = NormalizeEntry(entryName);
         if (string.IsNullOrWhiteSpace(entryName)) throw new IOException("压缩包包含空白路径。");

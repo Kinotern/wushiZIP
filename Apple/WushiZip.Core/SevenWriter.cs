@@ -111,7 +111,9 @@ public static partial class ArchiveService
                 method = opt.ZipCodec.ToString();
             }
             output = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            Run(opt.Kind == ArchiveKind.ZipX ? 5 : 2, opt.Password, names, method, level, solid, opt.Threads == 0 ? Math.Clamp(Environment.ProcessorCount, 1, 2) : opt.Threads,
+            if (opt.Kind == ArchiveKind.Wim) format = "WIM";
+            int mode = opt.Kind switch { ArchiveKind.Wim => 9, ArchiveKind.ZipX => 5, _ => 2 };
+            Run(mode, opt.Password, names, method, level, solid, opt.Threads == 0 ? Math.Clamp(Environment.ProcessorCount, 1, 2) : opt.Threads,
                 opt.Encryption, opt.EncryptNames, opt.Filter, opt.ZipPasswordCodePage);
             for (int i = 0; i < files.Count; i++)
             {
@@ -130,7 +132,9 @@ public static partial class ArchiveService
             select = selection;
             input = File.OpenRead(path);
             format = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
-            Run((format is "ZIPX" or "ZIP" ? 3 : 0) + (root == null ? 0 : 1), password ?? "", [], zipPage: zipPage);
+            string? reader = ExtraReader(path);
+            int mode = reader != null ? 10 : IsZipContainer(path) ? 3 : format is "WIM" or "ESD" ? 7 : 0;
+            Run(mode + (root == null ? 0 : 1), mode >= 7 ? "" : password ?? "", [], reader ?? "", zipPage: zipPage);
             return catalog;
         }
 

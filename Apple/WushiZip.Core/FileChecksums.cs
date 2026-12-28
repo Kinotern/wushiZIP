@@ -3,6 +3,13 @@ namespace WushiZip.Core;
 public static class FileChecksums
 {
     private static readonly Lazy<string[]> Ids = new(PortableNative.AlgorithmNames);
+    internal static string AlgorithmId(string algorithm)
+    {
+        int index = Array.FindIndex(Ids.Value, id => id.Equals(algorithm, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) index = Array.IndexOf(Algorithms.ToArray(), algorithm);
+        if (index < 0) throw new ArgumentException("不支持此校验算法。", nameof(algorithm));
+        return Ids.Value[index];
+    }
     public static IReadOnlyList<string> Algorithms => Ids.Value.Select(id => id switch
     {
         "SHA256" => "SHA-256", "SHA512" => "SHA-512", "SHA384" => "SHA-384",
@@ -30,9 +37,7 @@ public static class FileChecksums
     public static async Task<string> ComputeAsync(Stream file, string algorithm, CancellationToken cancel = default, string? fileName = null)
     {
         cancel.ThrowIfCancellationRequested();
-        int index = Array.FindIndex(Ids.Value, id => id.Equals(algorithm, StringComparison.OrdinalIgnoreCase));
-        if (index < 0) index = Array.IndexOf(Algorithms.ToArray(), algorithm);
-        if (index < 0) throw new ArgumentException("不支持此校验算法。", nameof(algorithm));
+        int index = Array.IndexOf(Ids.Value, AlgorithmId(algorithm));
         if (Ids.Value[index] != "BTIH") return await PortableNative.DigestAsync(file, index, "", -1, cancel);
         if (string.IsNullOrEmpty(fileName)) throw new ArgumentException("BTIH 需要原始文件名。", nameof(fileName));
         if (!file.CanSeek)

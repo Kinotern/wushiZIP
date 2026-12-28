@@ -11,14 +11,17 @@ internal sealed class ArchiveToolsPage : ContentPage
     private readonly VerticalStackLayout entries = new() { Spacing = 4 };
     private readonly VerticalStackLayout commands = new() { Spacing = 10 };
     private readonly Picker algorithm = new() { Title = "校验算法" };
+    private readonly Button reveal = ActionButton("显示密码");
     private readonly Entry password = new() { Placeholder = "加密归档密码（如需要）", IsPassword = true };
     private readonly ZipEncodingPicker zipEncoding = new() { IsVisible = false };
     private readonly ProgressBar progress = new() { IsVisible = false };
     private readonly Button stop = ActionButton("取消任务");
     private readonly Button export = ActionButton("导出选中内容", true);
     private readonly Button reclaim = ActionButton("解压整个 ZIP，逐步释放浏览缓存");
-    private readonly Label reclaimHint = new() { Text = "仅限小于 4 GiB 的普通未加密 ZIP。原包保留，结束或取消后关闭当前浏览。", FontSize = 13, TextColor = Color.FromArgb("#626985") };
+    private readonly Label reclaimHint = new() { Text = "支持未加密 ZIP / ZIP64。只释放导入的副本，原包保留，结束或取消后关闭当前浏览。", FontSize = 13, TextColor = Color.FromArgb("#626985") };
     private readonly Button share = ActionButton("分享最近导出的文件");
+    private readonly Button save = ActionButton("保存到文件夹（保留目录结构）");
+    private string? exportRoot;
     private readonly Entry search = new() { Placeholder = "在此目录及子目录查找，如 *.pdf", ReturnType = ReturnType.Search,
         IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, ClearButtonVisibility = ClearButtonVisibility.WhileEditing };
     private readonly CheckBox regex = new(), exact = new(), matchPath = new();
@@ -37,14 +40,32 @@ internal sealed class ArchiveToolsPage : ContentPage
     private bool resumable;
     private string[] sharedFiles = [];
 
-    public ArchiveToolsPage()
+    private readonly IReadOnlyList<ArchiveService.InputGroup> inputs;
+    private readonly Func<ArchiveService.InputGroup, string?> resolve;
+
+    public ArchiveToolsPage(IReadOnlyList<ArchiveService.InputGroup> inputs, Func<ArchiveService.InputGroup, string?> resolve, int encodingIndex)
     {
+        this.inputs = inputs;
+        this.resolve = resolve;
+        if (encodingIndex >= 0) zipEncoding.SelectedIndex = encodingIndex;
         Title = "归档工具";
         BackgroundColor = Color.FromArgb("#F5F6FA");
         foreach (string item in FileChecksums.Algorithms) algorithm.Items.Add(item);
         algorithm.SelectedIndex = 0;
         var choose = ActionButton("浏览归档（分卷请一次选齐）", true);
-        var checksum = ActionButton("选择文件计算校验码");
+        var imported = ActionButton("浏览待处理列表中的归档", true);
+        imported.IsVisible = inputs.Count > 0;
+        imported.Clicked += async (_, _) => await RunAsync("浏览归档", BrowseImportedAsync);
+        reveal.Clicked += (_, _) =>
+        {
+            password.IsPassword = !password.IsPassword;
+            reveal.Text = password.IsPassword ? "显示密码" : "隐藏密码";
+        };
+        var checksum = ActionButton("快速查看校验码（可多选）");
+        var generate = ActionButton("生成文件夹清单");
+        var verify = ActionButton("验证校验码清单");
+        generate.Clicked += async (_, _) => await RunAsync("生成清单", token => ManifestAsync(false, token));
+        verify.Clicked += async (_, _) => await RunAsync("验证清单", token => ManifestAsync(true, token));
         var resume = ActionButton("新建或继续 ZIP 解压任务");
         var recover = ActionButton("从损坏的 ZIP 中恢复完好文件");
         var find = ActionButton("查找", true);
@@ -61,7 +82,12 @@ internal sealed class ArchiveToolsPage : ContentPage
         resume.Clicked += async (_, _) => await RunAsync("ZIP 任务", ResumeAsync);
         recover.Clicked += async (_, _) => await RunAsync("ZIP 恢复", RecoverAsync);
         share.Clicked += async (_, _) => await RunAsync("分享", ShareAsync);
-        share.IsVisible = false;
+        save.Clicked += async (_, _) => await RunAsync("保存", async token =>
+        {
+            if (exportRoot != null && await FolderAccess.SaveAsync(exportRoot, token) is string target)
+                message.Text = "已保存到：" + target;
+        });
+        save.IsVisible = share.IsVisible = false;
         select.Clicked += (_, _) => { browser!.SelectVisible(); Render(); };
         clear.Clicked += (_, _) => { browser!.Select("", false); Render(); };
         up.Clicked += (_, _) => { string folder = browser!.Folder; Navigate(folder[..Math.Max(0, folder.LastIndexOf('/'))]); };
@@ -82,16 +108,21 @@ internal sealed class ArchiveToolsPage : ContentPage
         browserPanel.Add(reclaimHint);
         browserPanel.Add(Row(previous, next));
         browserPanel.Add(entries);
+        commands.Add(save);
         commands.Add(share);
         commands.Add(password);
+        commands.Add(reveal);
         password.TextChanged += (_, _) => archive?.ClearPreview();
         zipEncoding.SelectedIndexChanged += (_, _) => archive?.ClearPreview();
         commands.Add(zipEncoding);
+        commands.Add(imported);
         commands.Add(choose);
         commands.Add(browserPanel);
         commands.Add(new BoxView { HeightRequest = 1, Color = Color.FromArgb("#D9DBEB") });
         commands.Add(algorithm);
         commands.Add(checksum);
+        commands.Add(Row(generate, verify));
+        commands.Add(new Label { Text = "生成时会将清单写入所选文件夹，包含子目录。验证时先选清单，再选清单对应的文件夹。", FontSize = 13, TextColor = Color.FromArgb("#626985") });
         commands.Add(resume);
         commands.Add(recover);
         commands.Add(new Label { Text = "适用于未加密 ZIP。续解压会保存快照，需要完整目录。恢复时若目录损坏，会按文件头依次读取，遇到无法辨认的条目即停止，只保留校验通过的文件。", FontSize = 13, TextColor = Color.FromArgb("#626985") });
@@ -176,18 +207,52 @@ internal sealed class ArchiveToolsPage : ContentPage
         if (files.Count == 0) return;
         var candidate = await ImportedFile.CopyGroupAsync(files.Keys, name => files[name].OpenReadAsync(),
             Path.Combine(FileSystem.CacheDirectory, "archive-tools"), token);
+        await OpenAsync(candidate, password.Text, token);
+    }
+
+    private async Task<ArchiveService.InputGroup?> PickGroupAsync(bool zipOnly)
+    {
+        var groups = inputs.Where(g => !zipOnly || g.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (!zipOnly && groups.Length == 1) return groups[0];
+        if (groups.Length == 0) return null;
+        string[] names = groups.Select((g, i) => $"{i + 1}. {g.Name}" + (g.Paths.Length > 1 ? $" · {g.Paths.Length} 卷" : "")).ToArray();
+        const string picker = "从系统文件选择器添加";
+        string? choice = await DisplayActionSheetAsync("选择待处理归档", "取消", null, zipOnly ? [picker, .. names] : names);
+        if (choice == picker) return null;
+        int index = Array.IndexOf(names, choice);
+        if (index < 0) throw new OperationCanceledException();
+        return groups[index];
+    }
+
+    private static Task<ImportedFile> CopyGroupAsync(ArchiveService.InputGroup group, CancellationToken token) =>
+        ImportedFile.CopyGroupAsync(group.Paths, path => Task.FromResult<Stream>(File.OpenRead(path)),
+            Path.Combine(FileSystem.CacheDirectory, "archive-tools"), token);
+
+    private async Task BrowseImportedAsync(CancellationToken token)
+    {
+        if (await PickGroupAsync(false) is not { } group) return;
+        var key = resolve(group);
+        if (string.IsNullOrEmpty(key)) key = password.Text;
+        await OpenAsync(await CopyGroupAsync(group, token), key, token);
+    }
+
+    private async Task OpenAsync(ImportedFile candidate, string? key, CancellationToken token)
+    {
         try
         {
             var index = candidate.Path.EndsWith(".tar", StringComparison.OrdinalIgnoreCase)
                 ? await ArchiveService.TarIndex.OpenAsync(candidate.Path, token) : null;
-            var items = index?.Items ?? await ArchiveService.ListAsync(candidate.Path, password.Text, token);
+            var items = index?.Items ?? await ArchiveService.ListAsync(candidate.Path, key, token);
             var model = await Task.Run(() => new ArchiveBrowser(items), token);
             token.ThrowIfCancellationRequested();
             reclaim.IsVisible = reclaimHint.IsVisible = candidate.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
-                && new FileInfo(candidate.Path).Length < uint.MaxValue && items.Count > 0 && !items.Any(item => item.Encrypted);
+                && items.Count > 0 && !items.Any(item => item.Encrypted);
             archive?.Dispose();
             archive = candidate;
-            zipEncoding.IsVisible = Path.GetExtension(candidate.Path).ToLowerInvariant() is ".zip" or ".zipx" or ".mp4" or ".mkv";
+            password.IsPassword = true;
+            reveal.Text = "显示密码";
+            password.Text = key;
+            zipEncoding.IsVisible = ArchiveService.IsZipContainer(candidate.Path) || Path.GetExtension(candidate.Path).ToLowerInvariant() is ".mp4" or ".mkv";
             tarIndex = index;
             browser = model;
         }
@@ -308,7 +373,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         try
         {
             var files = await Task.Run(() => copy.ExtractAndReleaseAsync(root, reporter, token));
-            Publish(files, "已释放浏览缓存，解压完成");
+            Publish(files, "已释放浏览缓存，解压完成", ResultFolder(root, files));
         }
         finally
         {
@@ -329,7 +394,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         {
             var files = await ReadSelectionAsync(root, selection, token);
             token.ThrowIfCancellationRequested();
-            Publish(files, "导出完成");
+            Publish(files, "导出完成", root);
         }
         catch
         {
@@ -338,39 +403,92 @@ internal sealed class ArchiveToolsPage : ContentPage
         }
     }
 
-    private void Publish(IReadOnlyList<string> files, string title)
+    private static string? ResultFolder(string parent, IReadOnlyList<string> files) => files.Count == 0 ? null :
+        Path.Combine(parent, Path.GetRelativePath(parent, files[0]).Split(Path.DirectorySeparatorChar)[0]);
+
+    private void Publish(IReadOnlyList<string> files, string title, string? root)
     {
-        if (files.Count > 0) { sharedFiles = files.ToArray(); share.IsVisible = true; }
+        exportRoot = root;
+        save.IsVisible = Directory.Exists(root);
+        sharedFiles = files.ToArray(); share.IsVisible = files.Count > 0;
         message.Text = $"{title}：{files.Count} 个文件。";
     }
 
     private async Task ChecksumAsync(CancellationToken token)
     {
-        var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择要计算校验码的文件" });
-        if (picked is null) return;
+        var files = (await FilePicker.Default.PickMultipleAsync(new PickOptions { PickerTitle = "选择要计算校验码的文件" }))?.ToArray();
+        if (files is not { Length: > 0 }) return;
         string selected = algorithm.SelectedItem?.ToString() ?? "SHA-256";
-        string value;
-        await using (var input = await picked.OpenReadAsync())
-            value = await Task.Run(() => FileChecksums.ComputeAsync(input, selected, token, picked.FileName), token);
+        var values = new List<string>();
+        progress.IsVisible = true;
+        foreach (var file in files)
+        {
+            token.ThrowIfCancellationRequested();
+            message.Text = $"正在校验 {values.Count + 1}/{files.Length}：{file.FileName}";
+            await using var input = await file.OpenReadAsync();
+            var value = await Task.Run(() => FileChecksums.ComputeAsync(input, selected, token, file.FileName), token);
+            values.Add(files.Length == 1 ? value : $"{value} *{file.FileName}");
+            progress.Progress = (double)values.Count / files.Length;
+        }
         token.ThrowIfCancellationRequested();
         stop.IsVisible = false;
-        message.Text = $"{picked.FileName} · {selected} 校验完成。";
-        if (await DisplayAlertAsync("文件校验码", $"{picked.FileName}\n{selected}:\n{value}", "复制校验码", "关闭"))
+        message.Text = $"{files.Length} 个文件 · {selected} 校验完成。";
+        var summary = files.Length == 1 ? files[0].FileName + "\n" + values[0] : string.Join("\n", values.Take(10)) + (files.Length > 10 ? "\n仅显示前 10 项，可复制全部。" : "");
+        if (await DisplayAlertAsync(selected, summary, "复制全部", "关闭"))
         {
-            await Clipboard.Default.SetTextAsync(value);
+            await Clipboard.Default.SetTextAsync(string.Join("\n", values));
             message.Text = selected + " 校验码已复制。";
         }
     }
 
-    private async Task RecoverAsync(CancellationToken token)
+    private async Task ManifestAsync(bool verify, CancellationToken token)
     {
-        var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择要恢复的未加密 ZIP" });
-        if (picked is null) return;
+        var selected = algorithm.SelectedItem?.ToString() ?? "SHA-256";
+        var file = verify ? await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择校验码清单" }) : null;
+        if (verify && file == null) return;
+        var reporter = Reporter(token);
+        string? report = null;
+        await FolderAccess.UseAsync(async root =>
+        {
+            if (file == null)
+            {
+                report = "已保存：" + await Task.Run(() => ChecksumManifest.CreateAsync(root, selected, reporter, token), token);
+                return;
+            }
+            await using var stream = await file.OpenReadAsync();
+            report = (await Task.Run(() => ChecksumManifest.VerifyAsync(stream, root, selected, reporter, token), token)).ToString();
+        }, token);
+        if (report == null || token.IsCancellationRequested) return;
+        message.Text = report;
+        stop.IsVisible = false;
+        if (await DisplayAlertAsync(selected, report, "复制结果", "关闭")) await Clipboard.Default.SetTextAsync(report);
+    }
+
+    private async Task UseZipAsync(Func<Stream, string, Task> run, CancellationToken token)
+    {
+        var group = await PickGroupAsync(true);
+        token.ThrowIfCancellationRequested();
+        if (group == null)
+        {
+            var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择未加密 ZIP" });
+            if (picked == null) return;
+            await using var stream = await picked.OpenReadAsync();
+            await run(stream, picked.FileName);
+            return;
+        }
+        if (group.Error != null) throw new IOException(group.Error);
+        using var joined = group.Paths.Length == 1 && Path.GetFileName(group.Paths[0]) == group.Name ? null : await CopyGroupAsync(group, token);
+        await using var source = File.OpenRead(joined?.Path ?? group.Paths[0]);
+        await run(source, group.Name);
+    }
+
+    private Task RecoverAsync(CancellationToken token) => UseZipAsync(async (input, _) =>
+    {
         var reporter = Reporter(token);
         string parent = Path.Combine(FileSystem.AppDataDirectory, "Extracted");
-        await using var input = await picked.OpenReadAsync();
         var result = await Task.Run(() => ZipJobs.RecoverAsync(input, parent, reporter, token), token);
-        Publish(result.Files, result.FromLocalHeaders ? "目录已损坏，按本地文件头恢复" : "恢复完成");
+        var recovered = ResultFolder(parent, result.Files);
+        Publish(result.Files, result.FromLocalHeaders ? "目录已损坏，按本地文件头恢复" : "恢复完成", recovered == null ? null : Path.Combine(recovered, "files"));
         if (result.FromLocalHeaders)
         {
             message.Text += "无法确认是否已找回全部文件。";
@@ -378,7 +496,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         }
         if (result.Skipped.Count > 0)
             message.Text += $" 跳过 {result.Skipped.Count} 个损坏或不支持的条目：" + string.Join("、", result.Skipped.Take(3)) + (result.Skipped.Count > 3 ? "…" : "");
-    }
+    }, token);
 
     private async Task ResumeAsync(CancellationToken token)
     {
@@ -395,17 +513,18 @@ internal sealed class ArchiveToolsPage : ContentPage
         }
         if (job is null)
         {
-            var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择未加密 ZIP" });
-            if (picked is null) return;
-            message.Text = "正在保存续解压快照…";
-            await using var input = await picked.OpenReadAsync();
-            job = await Task.Run(() => ZipJobs.CreateAsync(input, picked.FileName, root, token), token);
+            await UseZipAsync(async (input, name) =>
+            {
+                message.Text = "正在保存续解压快照…";
+                job = await Task.Run(() => ZipJobs.CreateAsync(input, name, root, token), token);
+            }, token);
+            if (job == null) return;
         }
         resumable = true;
         stop.Text = "暂停 ZIP 解压";
         var reporter = Reporter(token);
         var files = await Task.Run(() => ZipJobs.RunAsync(job, reporter, token), token);
-        Publish(files, "ZIP 解压完成");
+        Publish(files, "ZIP 解压完成", job.Output);
     }
 
     private async Task ShareAsync(CancellationToken token)

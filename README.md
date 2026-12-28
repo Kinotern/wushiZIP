@@ -4,13 +4,20 @@
 
 当前整理版为 **1.7.1**，对应标签 [v1.7.1](https://github.com/Kinotern/wushiZIP/tree/v1.7.1)。此版本基于作者 1.7.0 源码完成目录、发布入口及云端构建整理。
 
-开发分支支持 Windows、Android、iOS、macOS（Mac Catalyst）和 Linux 桌面。参见[四端功能对照](Apple/平台对照.md)和 [Apple 构建说明](Apple/README.md)。
+开发分支支持 Windows、Android、iOS、macOS（Mac Catalyst）和 Linux 桌面。参见[五端功能对照](Apple/平台对照.md)和 [Apple 构建说明](Apple/README.md)。
 
 ## 查找文件
 
 - Windows：在解压、压缩或校验码窗口按 **Ctrl+F**。默认检索用户目录，可改为指定目录或全部本地磁盘。双击添加，也可多选、定位文件和复制路径。
-- Android：点击 **查找文件 · 选择搜索目录**，在系统选择器中授权文件夹，设置条件后点「查找」，勾选文件并添加。iOS 和 macOS 从「查找文件 · 选择目录」进入，只导入选中的文件。
-- Linux：点击「查找文件」，选中结果加入列表。可压缩、分卷、解压、查看归档目录和计算校验码。Linux 目前不创建 Windows 自解压程序。
+- Android：点击 **查找文件 · 选择搜索目录**，在系统选择器中授权文件夹，设置条件后点「查找」，勾选文件并添加。iOS 和 macOS 从「查找文件 · 选择目录」进入，默认补齐所选数字分卷的同目录分卷，可关闭。
+- Linux：可拖入文件、文件夹或从「查找文件」添加。选择格式后点「压缩与加密」调整编码、密码和分卷；自解压 EXE 只能在 Windows 上运行。浏览可双击预览、按目录选择或正则查找，使用「加入选择」跨目录累积条目。解压与浏览默认补齐同目录数字分卷。
+
+### Apple 与 Linux 归档工具
+
+- 支持多文件快速校验和复制结果。选择算法后可在文件夹内生成包含子目录的校验清单。验证时选择同一算法，Linux 以清单所在目录为准，Apple 端另选授权目录。仅支持目录内的相对路径，清单限 32 MiB、100000 项。
+- 支持 WIM 创建、目录浏览和选择提取。新增 CAB、ISO、AR、DEB、ARJ、CPIO、LZH、RPM、XAR、DMG、HFS、APFS、Ext、SquashFS 等原生读取入口。DMG 展示分区，DEB 展示控制和数据归档，需要另行打开内层。APK、JAR、IPA、EPUB 等按 ZIP 容器处理。
+- 未加密 ZIP 可新建任务、暂停后继续，或尝试找回损坏 ZIP 中通过校验的文件。浏览 ZIP / ZIP64 时可选择逐步释放缓存，仍需先完整导入，只截短浏览副本。Linux 续解压保留任务直到成功导出，请预留快照、解压和导出空间。
+- 密码本按名称手动保存和填入，可多选、删除、撤销上一步删除。iOS 和 macOS 使用系统钥匙串；Linux 需要 libsecret-tools 和已解锁的桌面密钥服务。
 
 多个关键词用空格分隔，需全部命中。普通词为包含匹配，带 `*` / `?` 的词匹配整个名称，例如 `课程 *.zip` 或 `*.00?`。支持匹配路径、区分大小写、子目录和常见归档筛选。只搜索文件名和路径，不扫描文件内容。桌面索引仅保留在查找窗口内，文件变化后点「刷新」。Windows 和 Linux 显示前 2000 项，Android 和 Apple 显示前 500 项，结果过多时请缩小范围。
 
@@ -45,6 +52,8 @@ Windows 应用源码在 [PC](PC/)，安装器在 [installer](installer/)，Andro
 安装 .NET 11、Python 3.13 和 Zig 0.13（将 zig 加入 PATH 或设置 ZIG 为完整路径）。在仓库根目录执行下列命令，目标 DEB 文件需为新文件。此方式不执行 Linux 安装检查；正式构建由 Ubuntu 作业运行原生编译和安装测试。
 
 ~~~powershell
+python scripts/build/restore_inputs.py apple --from-git
+python scripts/build/restore_inputs.py apple
 dotnet publish Linux/WushiZip.Linux.csproj -c Release -r linux-x64 --self-contained true -o artifacts/linux-cross/opt/wushizip -p:DebugType=None
 python scripts/build/portable.py linux-x64 artifacts/linux-cross/libwzportable.so
 python Linux/cross_deb.py artifacts/linux-cross ../Linux/wushizip_1.7.1_amd64.deb

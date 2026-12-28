@@ -23,6 +23,9 @@ try
     await Check(new(@"\.zip$", CaseSensitive:true, UseRegex:true), 0);
     await Check(new(@"课程[\\/]讲义", MatchPath:true, UseRegex:true), 1);
     await Check(new(@"\.\d{3}$", ArchivesOnly:true, UseRegex:true), 1);
+    var volumes = new SearchFilter("", ArchivesOnly:true);
+    if (!volumes.Matches("课程.zip.002", false) || !volumes.Matches("课件.7z.1000", false) || volumes.Matches("内容.00x", false))
+        throw new Exception("Archive filter does not recognize numbered volumes");
     await Check(new(@"\.txt$", ArchivesOnly:true, UseRegex:true), 0);
     await Check(new(@"^\[1\]", UseRegex:true), 1);
     await Check(new(@"日本", UseRegex:true), 1);

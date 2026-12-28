@@ -57,7 +57,7 @@ public static class ZipJobs
         }
     }
 
-    public static async Task<IReadOnlyList<string>> RunAsync(Job job, IProgress<ArchiveProgress>? progress, CancellationToken cancel)
+    public static async Task<IReadOnlyList<string>> RunAsync(Job job, IProgress<ArchiveProgress>? progress, CancellationToken cancel, string? exportParent = null)
     {
         string folder = Path.GetDirectoryName(job.Output)!;
         string stage = Path.Combine(folder, "file.tmp");
@@ -100,8 +100,21 @@ public static class ZipJobs
             finally { File.Delete(stage); }
         }
         cancel.ThrowIfCancellationRequested();
+        if (exportParent != null)
+        {
+            string target = Path.Combine(exportParent, job.Name + ".extracted");
+            progress?.Report(new("正在保存解压结果…", 99));
+            await FileTransfer.ExportAsync(job.Output, target, cancel);
+            result = result.Select(p => Path.Combine(target, Path.GetRelativePath(job.Output, p))).ToList();
+        }
         File.Delete(Path.Combine(folder, "pending"));
         try { File.Delete(job.Source); } catch (IOException) { }
+        if (exportParent != null)
+        {
+            try { Directory.Delete(job.Output, true); Directory.Delete(Path.GetDirectoryName(job.Source)!); Directory.Delete(folder); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
         return result;
     }
 

@@ -19,7 +19,9 @@ public sealed class SearchFilter(string Text, bool MatchPath = false, bool CaseS
     private static readonly HashSet<string> Archives = new(StringComparer.OrdinalIgnoreCase)
     {
         ".zip", ".zipx", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".txz", ".bz2", ".tbz2", ".zst", ".lz4", ".lz", ".lz5", ".liz", ".br", ".lpaq1",
-        ".enc", ".mp4", ".mkv", ".001", ".iso", ".cab", ".apk", ".jar", ".exe", ".wim", ".arj", ".cpio"
+        ".enc", ".mp4", ".mkv", ".001", ".iso", ".cab", ".apk", ".jar", ".exe", ".wim", ".arj", ".cpio",
+        ".esd", ".img", ".ar", ".deb", ".udeb", ".lzh", ".lha", ".rpm", ".xar", ".pkg", ".xip", ".cbz", ".ipa", ".epub", ".aab", ".apks", ".xapk",
+        ".dmg", ".hfs", ".hfsx", ".apfs", ".ext", ".ext2", ".ext3", ".ext4", ".sfs", ".squashfs"
     };
     public const string RegexHint = @"正则示例：\.(zip|7z)$";
     private readonly string[] terms = UseRegex ? [] : Text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -40,7 +42,11 @@ public sealed class SearchFilter(string Text, bool MatchPath = false, bool CaseS
     {
         if (folder && (FilesOnly || ArchivesOnly)) return false;
         var path = fullPath.AsSpan();
-        if (ArchivesOnly && !Archives.Contains(Path.GetExtension(fullPath))) return false;
+        if (ArchivesOnly && !Archives.Contains(Path.GetExtension(fullPath)))
+        {
+            var suffix = Path.GetExtension(path);
+            if (suffix.Length < 4 || suffix[1..].ContainsAnyExceptInRange('0', '9')) return false;
+        }
         var target = MatchPath ? path : Path.GetFileName(path);
         if (pattern != null)
         {

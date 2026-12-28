@@ -7,6 +7,7 @@ base="$PWD/artifacts/linux"
 mkdir -p "$base"
 stage=$(mktemp -d "$base/stage.XXXXXXXX")
 app="$stage/opt/wushizip"
+python3 scripts/build/restore_inputs.py apple
 dotnet publish Linux/WushiZip.Linux.csproj -c Release -r linux-x64 --self-contained true -o "$app" -p:DebugType=None
 python3 scripts/build/portable.py host "$base/libwzportable.so"
 install -m 755 "$base/libwzportable.so" "$app/"

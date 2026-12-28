@@ -11,6 +11,7 @@ internal sealed class FileSearchPage : ContentPage
     private readonly Label location = new() { MaxLines = 2, LineBreakMode = LineBreakMode.MiddleTruncation };
     private readonly Label status = new() { Text = "选择文件夹后，可按文件名查找。" };
     private readonly CheckBox recursive = new() { IsChecked = true }, archives = new(), path = new(), exact = new(), regex = new();
+    private readonly CheckBox volumes = new() { IsChecked = true };
     private readonly Picker order = new() { Title = "排序", Items = { "名称", "最近修改", "最大优先" }, SelectedIndex = 0 };
     private readonly Button select = new() { Text = "全选", IsEnabled = false };
     private readonly Button cancel = new() { Text = "取消导入", IsVisible = false };
@@ -86,6 +87,7 @@ internal sealed class FileSearchPage : ContentPage
         var advanced = new VerticalStackLayout { Spacing = 2, IsVisible = DeviceInfo.Idiom == DeviceIdiom.Desktop };
         advanced.Add(Pair(Option(recursive,"包含子目录"),Option(archives,"常见归档 / 视频")));
         advanced.Add(Pair(Option(path,"匹配完整路径"),Option(exact,"区分大小写")));
+        advanced.Add(Option(volumes, "添加数字分卷时补齐同目录的其他卷"));
         options.Clicked += (_, _) => advanced.IsVisible = !advanced.IsVisible;
         filters.Add(Three(choose, reload, options));
         filters.Add(location);
@@ -181,7 +183,7 @@ internal sealed class FileSearchPage : ContentPage
     private async Task ImportAsync()
     {
         if (copying || list.SelectedItems is not { Count: > 0 } selected) return;
-        var files = selected.Cast<SearchHit>().ToArray();
+        var files = selected.Cast<SearchHit>().Select(h => h.FullPath).ToArray();
         using var task = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         importing = task; copying = true;
         filters.IsEnabled = list.IsEnabled = false;
@@ -190,15 +192,13 @@ internal sealed class FileSearchPage : ContentPage
         var staged = new List<ImportedFile>();
         try
         {
+            if (volumes.IsChecked)
+                files = await Task.Run(() => ArchiveService.IncludeSiblingVolumes(files, task.Token), task.Token);
             foreach (var file in files)
             {
                 status.Text = $"正在添加 {staged.Count + 1}/{files.Length}…";
                 var area = Path.Combine(FileSystem.CacheDirectory, "inbox");
-                staged.Add(await Task.Run(async () =>
-                {
-                    await using var stream = File.OpenRead(file.FullPath);
-                    return await ImportedFile.CopyAsync(stream, file.Name, area, task.Token);
-                }, task.Token));
+                staged.Add(await Task.Run(() => ImportedFile.CopyFromDirectoryAsync(file, area, task.Token), task.Token));
             }
             task.Token.ThrowIfCancellationRequested();
             accept(staged); staged.Clear();

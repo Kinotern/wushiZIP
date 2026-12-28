@@ -9,6 +9,22 @@ public sealed class ImportedFile : IDisposable
     private (string Entry, string Root, string File, DateTime Modified)? preview;
     public const long PreviewLimit = 512L * 1024 * 1024;
     public string Path { get; }
+    private string? sourceDirectory;
+
+    // Private copies each live in a different random folder. Preserve the user's
+    // directory boundary for search imports, not the temporary copy's location.
+    public static IReadOnlyList<ArchiveService.InputGroup> GroupImports(IEnumerable<ImportedFile> files) =>
+        files.GroupBy(file => file.sourceDirectory, StringComparer.Ordinal)
+            .SelectMany(group => ArchiveService.GroupInputs(group.Select(file => file.Path))).ToArray();
+
+    public static async Task<ImportedFile> CopyFromDirectoryAsync(string file, string area, CancellationToken token)
+    {
+        var source = System.IO.Path.GetFullPath(file);
+        await using var input = File.OpenRead(source);
+        var copy = await CopyAsync(input, System.IO.Path.GetFileName(source), area, token);
+        copy.sourceDirectory = System.IO.Path.GetDirectoryName(source);
+        return copy;
+    }
 
     private ImportedFile(string area, string name)
     {
@@ -20,6 +36,17 @@ public sealed class ImportedFile : IDisposable
 
     public static async Task<ImportedFile> CopyAsync(Stream source, string name, string area, CancellationToken token)
         => await CreateAsync(name, area, output => source.CopyToAsync(output, token), token);
+
+    public static async Task<ImportedFile> CopyFolderAsync(string source, string area, CancellationToken token)
+    {
+        var copy = new ImportedFile(area, new DirectoryInfo(source).Name);
+        try
+        {
+            await FileTransfer.ExportAsync(source, copy.Path, token);
+            return copy;
+        }
+        catch { copy.Dispose(); throw; }
+    }
 
     // A picker may return files from different providers. Stream each part directly into one private copy.
     public static Task<ImportedFile> CopyGroupAsync(IEnumerable<string> names, Func<string, Task<Stream>> open,
@@ -136,39 +163,28 @@ public sealed class ImportedFile : IDisposable
         finally { Dispose(); }
     }
 
-    // Read the classic ZIP central directory before releasing any bytes. Its order need not
-    // match the on-disk order of local records. Reject split archives and ZIP64 here.
+    // Resolve ZIP64 offsets before truncating the snapshot. Cross-check both readers
+    // and all local record boundaries before committing even the first file.
     private static Dictionary<ZipArchiveEntry, long> LocalOffsets(FileStream file, ZipArchive archive, CancellationToken token)
     {
         static IOException Unsupported() => new("此 ZIP 布局不支持逐步释放缓存，请使用普通解压。");
         using var reader = new BinaryReader(file, System.Text.Encoding.UTF8, leaveOpen: true);
-        if (file.Length < 22 || file.Length >= uint.MaxValue) throw Unsupported();
-        long end = file.Length - 22 - System.Text.Encoding.UTF8.GetByteCount(archive.Comment);
-        if (end < 0) throw Unsupported();
-        file.Position = end;
-        if (reader.ReadUInt32() != 0x06054b50 || reader.ReadUInt32() != 0 ||
-            reader.ReadUInt16() != archive.Entries.Count || reader.ReadUInt16() != archive.Entries.Count) throw Unsupported();
-        long length = reader.ReadUInt32();
-        long directory = reader.ReadUInt32();
-        if (directory + length != end || end + 22 + reader.ReadUInt16() != file.Length) throw Unsupported();
-        file.Position = directory;
+        var directory = ZipDirectory.Read(file, token);
+        if (directory.Prefix != 0 || directory.ArchiveEnd != file.Length || directory.Entries != archive.Entries.Count) throw Unsupported();
+        file.Position = 0;
+        using var index = new ICSharpCode.SharpZipLib.Zip.ZipFile(file, true);
+        if (index.IsEmbeddedArchive || index.Count != archive.Entries.Count) throw Unsupported();
         var offsets = new Dictionary<ZipArchiveEntry, long>();
-        foreach (var entry in archive.Entries)
+        for (int i = 0; i < archive.Entries.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (reader.ReadUInt32() != 0x02014b50) throw Unsupported();
-            file.Position += 12;
-            if (reader.ReadUInt32() != entry.Crc32 || reader.ReadUInt32() != entry.CompressedLength || reader.ReadUInt32() != entry.Length) throw Unsupported();
-            int extra = reader.ReadUInt16() + reader.ReadUInt16() + reader.ReadUInt16();
-            if (reader.ReadUInt16() != 0) throw Unsupported();
-            file.Position += 6;
-            long offset = reader.ReadUInt32();
-            if (offset + 30 + entry.CompressedLength > directory) throw Unsupported();
-            offsets.Add(entry, offset);
-            file.Position += extra;
+            var entry = archive.Entries[i];
+            var meta = index[i];
+            if (meta.Crc != entry.Crc32 || meta.CompressedSize != entry.CompressedLength || meta.Size != entry.Length ||
+                meta.Offset < 0 || meta.Offset > directory.CentralStart - 30 || meta.IsCrypted) throw Unsupported();
+            offsets.Add(entry, meta.Offset);
         }
-        if (file.Position != end) throw Unsupported();
-        long boundary = directory;
+        long boundary = directory.CentralStart;
         foreach (var (entry, offset) in offsets.OrderByDescending(pair => pair.Value))
         {
             token.ThrowIfCancellationRequested();
@@ -176,7 +192,7 @@ public sealed class ImportedFile : IDisposable
             if (reader.ReadUInt32() != 0x04034b50) throw Unsupported();
             file.Position += 22;
             int metadata = reader.ReadUInt16() + reader.ReadUInt16();
-            if (file.Position + metadata + entry.CompressedLength > boundary) throw Unsupported();
+            if (entry.CompressedLength > boundary - file.Position - metadata) throw Unsupported();
             boundary = offset;
         }
         return offsets;

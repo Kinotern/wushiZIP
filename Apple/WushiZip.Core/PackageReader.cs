@@ -17,10 +17,39 @@ public static partial class ArchiveService
         }
     }
 
+    // Scan once per authorized folder; never mix similarly named volumes from other directories.
+    public static string[] IncludeSiblingVolumes(IEnumerable<string> paths, CancellationToken token)
+    {
+        var result = new HashSet<string>(paths.Select(Path.GetFullPath), StringComparer.Ordinal);
+        var requests = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        static string? Stem(string path)
+        {
+            var ext = Path.GetExtension(path);
+            if (ext.Length < 4 || ext.AsSpan(1).ContainsAnyExceptInRange('0', '9')) return null;
+            return Path.GetFileNameWithoutExtension(path);
+        }
+        foreach (var file in result)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Stem(file) is not string name || !File.Exists(file)) continue;
+            var parent = Path.GetDirectoryName(file)!;
+            if (!requests.TryGetValue(parent, out var names)) requests[parent] = names = new(StringComparer.Ordinal);
+            names.Add(name);
+        }
+        foreach (var (parent, names) in requests)
+        foreach (var file in Directory.EnumerateFiles(parent))
+        {
+            token.ThrowIfCancellationRequested();
+            if (Stem(file) is not string name || !names.Contains(name) || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) continue;
+            if (result.Add(file) && result.Count > 100000) throw new IOException("分卷数量超过 100000。");
+        }
+        return result.ToArray();
+    }
+
     public static IReadOnlyList<InputGroup> GroupInputs(IEnumerable<string> paths)
     {
         var result = new List<InputGroup>();
-        var groups = new Dictionary<string, List<(int Number, string Path)>>(StringComparer.OrdinalIgnoreCase);
+        var groups = new Dictionary<string, List<(int Number, string Path)>>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
         foreach (string path in paths)
         {
             string name = Path.GetFileName(path);

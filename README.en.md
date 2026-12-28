@@ -36,6 +36,12 @@ The source tree includes third-party source, licenses, icons, and regression fix
 
 ## Archive tools
 
+On iOS, macOS and Linux, create or browse WIM files, inspect DEB and DMG containers, import folders, and extract selected entries. On Apple platforms, search can add the other numbered parts in an authorized directory; the system file picker requires all parts. The archive tools can reuse files already imported. Linux also supports drag and drop, Ctrl+F, per-file passwords and advanced compression settings. The password book uses the Apple Keychain or an unlocked Linux Secret Service with libsecret-tools installed.
+
+Quick checksums work on multiple files. To generate a UTF-8 manifest, select an algorithm and a folder. Verification accepts relative paths within that folder only (up to 100,000 entries and 32 MiB). Use the same algorithm and select the base folder on Apple, or place the manifest in the base folder on Linux.
+
+On Apple and Linux, recovery and resumable jobs support unencrypted ZIP files. Reclaiming space in the archive browser truncates a private ZIP or ZIP64 copy, so there must initially be enough space for a complete copy.
+
 Browse archive contents, extract selected entries, resume extraction with HatchZip, or recover readable entries from a damaged ZIP while preserving the original. In-place space reclamation is off by default and can modify the source archive. Use a recoverable copy when testing it. Android storage permissions and in-place truncation still need on-device verification.
 
 ## Acknowledgements

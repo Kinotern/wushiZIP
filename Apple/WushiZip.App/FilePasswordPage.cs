@@ -36,7 +36,7 @@ internal sealed class FilePasswordPage : ContentPage
             {
                 new Label { Text = name, FontSize = 18, FontAttributes = FontAttributes.Bold },
                 new Label { Text = "单独密码优先于 ENC 密码和统一密码。同组分卷只需设置一次。移除文件后会清除该设置。" },
-                password, reveal, apply, clear
+                password, reveal, PasswordShelfPage.Link(this, password), apply, clear
             }
         } };
     }

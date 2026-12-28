@@ -27,11 +27,44 @@ static byte[] MakeZip(params (string Path, string Data)[] entries)
     return bytes.ToArray();
 }
 
+static byte[] SmallZip64()
+{
+    // One stored member. Require 64-bit sizes and offset without allocating a 4 GiB file.
+    var zip = MakeZip(("a", "data"));
+    int start = BitConverter.ToInt32(zip, zip.Length - 6);
+    using var bytes = new MemoryStream();
+    using var writer = new BinaryWriter(bytes);
+    writer.Write(zip, 0, start + 20);
+    writer.Write(uint.MaxValue); writer.Write(uint.MaxValue);
+    writer.Write((ushort)1); writer.Write((ushort)28);
+    writer.Write(zip, start + 32, 10); writer.Write(uint.MaxValue); writer.Write((byte)'a');
+    writer.Write((ushort)1); writer.Write((ushort)24);
+    writer.Write(4L); writer.Write(4L); writer.Write(0L);
+    long end = bytes.Position;
+    writer.Write(0x06064b50); writer.Write(44L); writer.Write((ushort)45); writer.Write((ushort)45);
+    writer.Write(0L); writer.Write(1L); writer.Write(1L); writer.Write(end - start); writer.Write((long)start);
+    writer.Write(0x07064b50); writer.Write(0); writer.Write(end); writer.Write(1);
+    writer.Write(0x06054b50); writer.Write(0); writer.Write(-1); writer.Write(-1); writer.Write(-1); writer.Write((ushort)0);
+    return bytes.ToArray();
+}
+
 if (args is ["--export", string exportRoot]) Directory.CreateDirectory(exportRoot);
 string root = Directory.CreateTempSubdirectory("wushizip-apple-").FullName;
 try
 {
     (int Page, string Key)[] encodings = [(65001, "中文テスト42"), (936, "密码42"), (54936, "密码🎫42"), (932, "テスト42"), (950, "密碼42"), (1200, "中文A42"), (1201, "中文A42"), (12000, "中文🎫42"), (12001, "中文🎫42"), (51949, "한글42"), (1252, "café42"), (437, "café42"), (28591, "café42")];
+    if (args is ["--packages", _, ..])
+    {
+        foreach (var path in args.Skip(1))
+        {
+            var entries = await ArchiveService.ListAsync(path, null);
+            var item = entries.Where(i => !i.Directory && i.Size > 0).OrderBy(i => i.Size).First();
+            var target = Path.Combine(root, Guid.NewGuid().ToString("N"));
+            var exported = await ArchiveService.ExtractAsync(path, target, selection: name => ArchiveService.NormalizeEntry(name) == item.Path);
+            Check(new FileInfo(exported.Single()).Length == item.Size, $"{Path.GetFileName(path)}: {entries.Count} entries, export {item.Path}");
+        }
+        return;
+    }
     if (args is ["--reverse", string reverse])
     {
         foreach (var (page, key) in encodings)
@@ -74,6 +107,29 @@ try
         return;
     }
     using var sample = new MemoryStream("123456789"u8.ToArray());
+    string? stored = null;
+    bool readOnly = false;
+    var shelf = new PasswordShelf(() => Task.FromResult(stored), data =>
+    {
+        if (readOnly) throw new IOException("Store unavailable");
+        stored = data;
+        return Task.CompletedTask;
+    });
+    await shelf.LoadAsync();
+    await shelf.AddAsync("课堂", " 空格と日本語🎫 ");
+    await shelf.AddAsync("资料", "sample");
+    await shelf.LoadAsync();
+    await Expect<IOException>(() => shelf.AddAsync("课堂", "duplicate"));
+    await shelf.RemoveAsync(shelf.Names);
+    Check(shelf.Names.Length == 0 && shelf.CanUndo, "shelf batch deletion");
+    await shelf.UndoAsync();
+    readOnly = true;
+    await Expect<IOException>(() => shelf.RemoveAsync(["课堂"]));
+    Check(shelf.Get("课堂") == " 空格と日本語🎫 " && shelf.Names.Length == 2 && !shelf.CanUndo, "password shelf undo and failed write retain exact Unicode values");
+    readOnly = false;
+    stored = "{}";
+    await Expect<IOException>(() => shelf.AddAsync("other", "sample"));
+    Check(stored == "{}", "password shelf rejects stale updates");
     Check(FileChecksums.Algorithms.Distinct().Count() == 54, "Windows checksum catalog");
     foreach (var method in FileChecksums.Algorithms)
     {
@@ -91,6 +147,11 @@ try
     Check(await FileChecksums.ComputeAsync(sample, "SHA-256") == "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225", "stream SHA256");
     byte[] bytes = MakeZip(("文档/第一.txt", "first"), ("文档/sub/second.txt", "corrupt-me"), ("文档/sub/third.txt", "third"), ("文档2/other", "other"));
     string source = Path.Combine(root, "例.zip");
+    string deb = Path.Combine(root, "sample.deb");
+    File.WriteAllText(deb, "!<arch>\n" + "debian-binary/  0           0     0     100644  4         `\n2.0\n", Encoding.ASCII);
+    var member = (await ArchiveService.ListAsync(deb, null)).Single();
+    var arFiles = await ArchiveService.ExtractAsync(deb, Path.Combine(root, "ar-out"));
+    Check(member.Path == "debian-binary" && File.ReadAllText(arFiles.Single()) == "2.0\n", "registered AR reader lists and extracts DEB");
     File.WriteAllBytes(source, bytes);
     var browser = new ArchiveBrowser(await ArchiveService.ListAsync(source, null));
     Check(browser.Rows.Count == 2 && browser.Rows.All(row => row.Directory), "implicit folders");
@@ -127,6 +188,28 @@ try
     using var conflict = new MemoryStream(MakeZip(("abc", "file"), ("abc/def", "child")));
     await Expect<IOException>(() => ZipJobs.CreateAsync(conflict, "bad.zip", jobs, default));
     Check(Directory.GetDirectories(jobs).Length == 1, "unsafe path and file/directory collision rejected without orphaned jobs");
+    var pendingExport = await ZipJobs.CreateAsync(source, jobs, default);
+    var occupied = Directory.CreateDirectory(Path.Combine(root, "例.zip.extracted"));
+    await Expect<IOException>(() => ZipJobs.RunAsync(pendingExport, null, default, root));
+    Check(ZipJobs.Pending(jobs).Single() == pendingExport && !occupied.EnumerateFileSystemInfos().Any(), "failed publication keeps a resumable snapshot");
+    var published = await ZipJobs.RunAsync(pendingExport, null, default, Path.Combine(root, "published"));
+    Check(published.Count == 4 && published.All(File.Exists) && !Directory.Exists(pendingExport.Output) && !ZipJobs.Pending(jobs).Any(), "resume exports before cleaning snapshot");
+    Directory.CreateDirectory(Path.Combine(occupied.FullName, "空目录"));
+    File.WriteAllText(Path.Combine(occupied.FullName, "中文.txt"), "folder");
+    using (var imported = await ImportedFile.CopyFolderAsync(occupied.FullName, Path.Combine(root, "folder-cache"), default))
+    {
+        Check(Directory.Exists(Path.Combine(imported.Path, "空目录")) && File.ReadAllText(Path.Combine(imported.Path, "中文.txt")) == "folder", "folder import preserves empty folders and nested content");
+        await Expect<IOException>(() => FileTransfer.ExportAsync(imported.Path, Path.Combine(imported.Path, "recursive"), default));
+    }
+    using (var cancellation = new CancellationTokenSource())
+    {
+        var staged = Path.Combine(root, "cancel-stage");
+        await Expect<OperationCanceledException>(() => FileTransfer.StageAsync(staged, path =>
+        {
+            File.WriteAllText(Path.Combine(path, "partial"), "partial"); cancellation.Cancel(); return Task.CompletedTask;
+        }, cancellation.Token));
+        Check(!Directory.Exists(staged) && !Directory.EnumerateDirectories(root, ".wushizip-*").Any(), "cancel discards only staging folder");
+    }
 
     var brokenBytes = bytes.ToArray();
     brokenBytes[brokenBytes.AsSpan().IndexOf("corrupt-me"u8)] ^= 1;
@@ -160,6 +243,10 @@ try
     using var stop = new CancellationTokenSource();
     await Expect<OperationCanceledException>(() => cancelledCopy.ExtractAndReleaseAsync(release, new StopOnProgress(stop), stop.Token));
     Check(!Directory.EnumerateDirectories(cache).Any() && Directory.GetDirectories(release).Length == 1 && outputs.All(File.Exists), "cancel releases cache and incomplete results only");
+    using var wide = new MemoryStream(SmallZip64());
+    using var wideCopy = await ImportedFile.CopyAsync(wide, "wide.zip", cache, default);
+    var wideFiles = await wideCopy.ExtractAndReleaseAsync(release, null, default);
+    Check(File.ReadAllText(wideFiles.Single()) == "data" && !File.Exists(wideCopy.Path), "ZIP64 release with extended sizes and offset");
 
     string data = Path.Combine(root, "输入.txt");
     if (args is [string samples])
@@ -347,7 +434,7 @@ try
     byte[] content = new byte[18070];
     new Random(17).NextBytes(content);
     File.WriteAllBytes(originalFile, content);
-    var formats = new[] { ArchiveKind.SevenZip, ArchiveKind.Enc, ArchiveKind.Zip, ArchiveKind.Mp4, ArchiveKind.Mp4ZArchiver, ArchiveKind.Apate, ArchiveKind.Mkv, ArchiveKind.Sfx };
+    var formats = new[] { ArchiveKind.Wim, ArchiveKind.SevenZip, ArchiveKind.Enc, ArchiveKind.Zip, ArchiveKind.Mp4, ArchiveKind.Mp4ZArchiver, ArchiveKind.Apate, ArchiveKind.Mkv, ArchiveKind.Sfx };
     foreach (var format in formats)
     {
         string name = format + ArchiveService.Extension(format);
@@ -463,10 +550,52 @@ try
     await Expect<OperationCanceledException>(() => ArchiveService.CreatePackageAsync([originalFile], Path.Combine(staging, "cancel.7z"),
         new(ArchiveKind.SevenZip, VolumeSize: 2048), new StopOnProgress(abort), abort.Token));
     Check(!Directory.EnumerateFileSystemEntries(staging).Any(), "cancel before split removes unpublished package");
+    var siblings = ArchiveService.IncludeSiblingVolumes([parts[^1], parts[0]], default);
+    Check(ArchiveService.GroupInputs(siblings).Single().Paths.SequenceEqual(parts), "selecting any part discovers its siblings in order");
+    var secondRoot = Directory.CreateDirectory(Path.Combine(root, "other-volumes")).FullName;
+    string foreign = Path.Combine(secondRoot, Path.GetFileName(parts[1]));
+    File.Copy(parts[1], foreign);
+    using var firstCopy = await ImportedFile.CopyFromDirectoryAsync(parts[0], root, default);
+    using var otherCopy = await ImportedFile.CopyFromDirectoryAsync(foreign, root, default);
+    var isolated = ImportedFile.GroupImports([firstCopy, otherCopy]);
+    Check(isolated.Count == 2 && isolated.All(g => g.Paths.Length == 1) && isolated[1].Error != null,
+        "do not splice volume sets from separate search directories after importing");
+    await TestManifests(root);
     Check(ArchiveService.GroupInputs(parts.Where((_,i) => i != 1)).Single().Error != null &&
         ArchiveService.GroupInputs(parts.Append(parts[0])).Single().Error != null, "missing and duplicate volumes");
 }
 finally { Directory.Delete(root, recursive: true); }
+
+static async Task TestManifests(string root)
+{
+    var folder = Directory.CreateDirectory(Path.Combine(root, "verify")).FullName;
+    var sub = Directory.CreateDirectory(Path.Combine(folder, "子目录")).FullName;
+    var file = Path.Combine(sub, "日本 語.txt");
+    await File.WriteAllTextAsync(file, "abc");
+    var another = Path.Combine(folder, "empty");
+    File.WriteAllBytes(another, []);
+    var path = await ChecksumManifest.CreateAsync(folder, "SHA-256", null, default);
+    var manifest = await File.ReadAllTextAsync(path);
+    Check(manifest.StartsWith("# wushiZIP checksum manifest; algorithm=SHA256") && manifest.Contains(" *子目录/日本 語.txt"), "Windows manifest header and portable relative names");
+    await Expect<IOException>(() => ChecksumManifest.CreateAsync(folder, "SHA-256", null, default));
+    async Task<ChecksumManifest.Result> Verify(string text, string algorithm = "SHA-256")
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        return await ChecksumManifest.VerifyAsync(stream, folder, algorithm, null, default);
+    }
+    Check(await Verify(manifest) is { Passed: 2, Errors.Count: 0 }, "folder manifest round trip");
+    await Expect<IOException>(() => Verify(manifest, "MD5"));
+    var digest = await FileChecksums.ComputeAsync(file, "SHA-256");
+    Check((await Verify($"\uFEFF{digest.ToUpperInvariant()}  子目录/日本 語.txt\r\n")).Passed == 1, "standard two-space text manifest");
+    File.Copy(file, Path.Combine(root, "outside.txt"));
+    Check((await Verify($"{digest} *../outside.txt")).Errors.Count == 1, "manifest cannot select a sibling outside root");
+    File.Delete(another);
+    await File.WriteAllTextAsync(file, "changed");
+    Check(await Verify(manifest) is { Passed: 0, Errors.Count: 2 }, "report missing and modified files separately");
+    using var abort = new CancellationTokenSource();
+    await Expect<OperationCanceledException>(() => ChecksumManifest.CreateAsync(folder, "MD5", new StopOnProgress(abort), abort.Token));
+    Check(Directory.GetFiles(folder).SequenceEqual([path]), "cancelled manifest leaves no partial output");
+}
 
 sealed class ChangeOnce(string path) : IProgress<ArchiveProgress>
 {

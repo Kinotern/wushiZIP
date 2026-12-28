@@ -39,9 +39,10 @@ public static partial class ArchiveService
             if (path.Length != 0) entries.Add(new(path, directory, directory ? null : size, encrypted));
         }
         string name = Path.GetFileName(source).ToLowerInvariant();
-        if (name.EndsWith(".7z") || name.EndsWith(".zipx")) return new SevenJob(null, cancellationToken).Open(source, name.EndsWith(".7z") ? password : null);
+        if (NativeReader(name) || name.EndsWith(".zipx"))
+            return new SevenJob(null, cancellationToken).Open(source, name.EndsWith(".7z") ? password : null);
         using var file = File.OpenRead(source);
-        if (name.EndsWith(".zip"))
+        if (IsZipContainer(name))
         {
             using var zip = new ZipArchive(file, ZipArchiveMode.Read);
             foreach (var entry in zip.Entries)

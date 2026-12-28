@@ -7,6 +7,7 @@ public sealed partial class MainPage : ContentPage
     private readonly List<ImportedFile> imports = new();
     private readonly Dictionary<ImportedFile, string> filePasswords = new();
     private readonly List<string> results = new();
+    private string? resultRoot;
     private readonly List<Button> operationButtons = new();
     private readonly VerticalStackLayout fileList = new() { Spacing = 8 };
     private readonly Picker formatPicker = new() { Title = "压缩格式" };
@@ -35,6 +36,7 @@ public sealed partial class MainPage : ContentPage
     private readonly Entry extractionPassword = new() { Placeholder = "统一解压密码", IsPassword = true, ClearButtonVisibility = ClearButtonVisibility.WhileEditing };
     private readonly Entry encPassword = new() { Placeholder = "ENC 独立解压密码（留空用统一密码）", IsPassword = true };
     private readonly Entry createPassword = new() { IsPassword = true, IsTextPredictionEnabled = false, IsSpellCheckEnabled = false };
+    private readonly Button creationShelf;
     private readonly Entry volume = new() { Placeholder = "分卷大小：100M、1G 或字节数，留空不分卷" };
     private readonly Picker encVersion = new() { Title = "ENC 版本", Items = { "SSE v4 · BLAKE3", "SSE v3 · BLAKE2b" }, SelectedIndex = 0 };
     private readonly Picker encAlgorithm = new() { Title = "ENC 加密算法" };
@@ -110,6 +112,8 @@ public sealed partial class MainPage : ContentPage
         packageSettings.Add(encVersion);
         packageSettings.Add(encAlgorithm);
         packageSettings.Add(createPasswordRow);
+        creationShelf = PasswordShelfPage.Link(this, createPassword, "压缩密码本 · 保存或填入");
+        packageSettings.Add(creationShelf);
         packageSettings.Add(createEncoding);
         packageSettings.Add(coverButton);
         packageSettings.Add(volume);
@@ -121,6 +125,11 @@ public sealed partial class MainPage : ContentPage
         var heading = new Label { Text = "wushiZIP", FontSize = 30, FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#202548") };
         var subtitle = new Label { Text = "iOS / macOS · 压缩、解压和归档工具", FontSize = 14, TextColor = Color.FromArgb("#626985") };
         var addButton = MakeButton("添加文件", "#5A66E8");
+        var addFolder = MakeButton("添加文件夹压缩", "#313C70");
+        addFolder.Clicked += async (_, _) => await AddFolderAsync();
+        var saveFolder = MakeButton("保存最近结果到文件夹（保留目录结构）", "#313C70");
+        saveFolder.Clicked += async (_, _) => await SaveFolderAsync();
+        operationButtons.AddRange([addFolder, saveFolder]);
         var searchButton = MakeButton("查找文件 · 选择目录", "#313C70");
         searchButton.Clicked += async (_, _) => await Navigation.PushAsync(new FileSearchPage(files =>
         {
@@ -148,7 +157,12 @@ public sealed partial class MainPage : ContentPage
         var shareButton = MakeButton("分享最近结果", "#E8EAF3");
         var toolsButton = MakeButton("浏览归档、校验、恢复与续解压", "#E8EAF3");
         toolsButton.TextColor = Color.FromArgb("#303750");
-        toolsButton.Clicked += async (_, _) => await Navigation.PushAsync(new ArchiveToolsPage());
+        toolsButton.Clicked += async (_, _) =>
+        {
+            var groups = ImportedFile.GroupImports(imports.Where(file => File.Exists(file.Path)));
+            var keys = filePasswords.ToDictionary(item => item.Key.Path, item => item.Value);
+            await Navigation.PushAsync(new ArchiveToolsPage(groups, group => group.ResolvePassword(keys, encPassword.Text, extractionPassword.Text), extractEncoding.SelectedIndex));
+        };
         var passwordVisibilityButton = new Button { Text = "显示", FontSize = 12, Padding = new Thickness(10, 6), BackgroundColor = Color.FromArgb("#E8EAF3"), TextColor = Color.FromArgb("#303750"), CornerRadius = 8, VerticalOptions = LayoutOptions.Center };
         operationButtons.Add(passwordVisibilityButton);
         passwordVisibilityButton.Clicked += (_, _) =>
@@ -159,6 +173,9 @@ public sealed partial class MainPage : ContentPage
         };
         var passwordRow = new Grid { ColumnSpacing = 8, ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
         passwordRow.Add(extractionPassword, 0); passwordRow.Add(passwordVisibilityButton, 1);
+        var generalShelf = PasswordShelfPage.Link(this, extractionPassword, "统一密码本");
+        var encShelf = PasswordShelfPage.Link(this, encPassword, "ENC 密码本");
+        operationButtons.AddRange([generalShelf, encShelf]);
         shareButton.TextColor = Color.FromArgb("#303750");
         operationButtons.AddRange(new[] { addButton, removeButton, compressButton, extractButton, shareButton, toolsButton });
         cancelButton.TextColor = Color.FromArgb("#303750");
@@ -174,12 +191,13 @@ public sealed partial class MainPage : ContentPage
             Children =
             {
                 new Label { Text = "待处理文件", FontSize = 18, FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
-                actionRow, searchButton, fileList,
+                actionRow, addFolder, searchButton, fileList,
                 new BoxView { HeightRequest = 1, Color = Color.FromArgb("#E9EAF1") },
                 new Label { Text = "压缩设置", FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
                 formatPicker, formatHint, levelPicker, packageSettings, outputName, compressButton,
-                new Label { Text = "解压设置 · 分卷请一次选齐，顺序不限", FontSize = 13, TextColor = Color.FromArgb("#626985") },
-                passwordRow, encPassword, extractEncoding, extractButton, progress, cancelButton, status, shareButton, toolsButton
+                new Label { Text = "解压设置 · 查找文件可补齐同目录数字分卷，直接添加请选齐", FontSize = 13, TextColor = Color.FromArgb("#626985") },
+                passwordRow, encPassword, new HorizontalStackLayout { Spacing = 8, Children = { generalShelf, encShelf } },
+                extractEncoding, extractButton, progress, cancelButton, status, saveFolder, shareButton, toolsButton
             }
         };
         Content = new ScrollView
@@ -198,6 +216,42 @@ public sealed partial class MainPage : ContentPage
         Text = text, BackgroundColor = Color.FromArgb(background), TextColor = Colors.White,
         CornerRadius = 12, Padding = new Thickness(14, 11), FontAttributes = FontAttributes.Bold
     };
+
+    private async Task AddFolderAsync()
+    {
+        if (activeOperation != null) return;
+        var operation = BeginOperation();
+        try
+        {
+            var area = Path.Combine(FileSystem.CacheDirectory, "inbox");
+            await FolderAccess.UseAsync(async path =>
+            {
+                SetStatus("正在导入整个文件夹…");
+                var copy = await Task.Run(() => ImportedFile.CopyFolderAsync(path, area, operation.Token), operation.Token);
+                imports.Add(copy);
+                RefreshFileList();
+                SetStatus("已添加文件夹：" + Path.GetFileName(copy.Path));
+            }, operation.Token);
+        }
+        catch (OperationCanceledException) { SetStatus("已取消导入。"); }
+        catch (Exception ex) { SetStatus("导入文件夹失败：" + ex.Message); }
+        finally { EndOperation(operation); }
+    }
+
+    private async Task SaveFolderAsync()
+    {
+        if (activeOperation != null) return;
+        if (!Directory.Exists(resultRoot)) { SetStatus("还没有可保存的结果。"); return; }
+        var operation = BeginOperation();
+        try
+        {
+            var target = await FolderAccess.SaveAsync(resultRoot, operation.Token);
+            SetStatus(target == null ? "已取消保存。" : "已保存到：" + target);
+        }
+        catch (OperationCanceledException) { SetStatus("已取消保存。"); }
+        catch (Exception ex) { SetStatus("保存失败：" + ex.Message); }
+        finally { EndOperation(operation); }
+    }
 
     private async Task AddFilesAsync()
     {
@@ -290,13 +344,13 @@ public sealed partial class MainPage : ContentPage
         dictionary.Placeholder = $"字典 1–{maximum} MiB，留空自动";
         encryption.IsVisible = protectNames.IsVisible = !string.IsNullOrEmpty(createPassword.Text);
         lpaqLevel.IsVisible = kind == ArchiveKind.TarLpaq1;
-        levelPicker.IsVisible = kind is not (ArchiveKind.Tar or ArchiveKind.TarBzip2 or ArchiveKind.Bzip2 or ArchiveKind.TarLpaq1)
+        levelPicker.IsVisible = kind is not (ArchiveKind.Tar or ArchiveKind.TarBzip2 or ArchiveKind.Bzip2 or ArchiveKind.TarLpaq1 or ArchiveKind.Wim)
             && !(zipMethod.IsVisible && (ZipMethod)zipMethod.SelectedIndex == ZipMethod.Copy)
             && !(sevenMethod.IsVisible && (range.Max == 0 || !string.IsNullOrWhiteSpace(quality.Text)));
         bool video = ArchiveService.IsVideo(kind);
         bool enc = kind == ArchiveKind.Enc;
         encVersion.IsVisible = encAlgorithm.IsVisible = enc;
-        createPasswordRow.IsVisible = ArchiveService.CanEncrypt(kind);
+        creationShelf.IsVisible = createPasswordRow.IsVisible = ArchiveService.CanEncrypt(kind);
         createEncoding.IsVisible = zipMethod.IsVisible && !enc && !string.IsNullOrEmpty(createPassword.Text);
         createPassword.Placeholder = enc ? "ENC 加密密码（必填）" : sevenMethod.IsVisible ? "7Z 密码（留空不加密）" : "AES-256 密码（留空不加密）";
         coverButton.IsVisible = video;
@@ -321,14 +375,15 @@ public sealed partial class MainPage : ContentPage
 
     private void RefreshFileList()
     {
-        extractEncoding.IsVisible = ArchiveService.GroupInputs(imports.Select(item => item.Path))
-            .Any(group => Path.GetExtension(group.Name).ToLowerInvariant() is ".zip" or ".zipx" or ".mp4" or ".mkv");
+        extractEncoding.IsVisible = ImportedFile.GroupImports(imports)
+            .Any(group => ArchiveService.IsZipContainer(group.Name) || Path.GetExtension(group.Name).ToLowerInvariant() is ".mp4" or ".mkv");
         fileList.Children.Clear();
         foreach (var file in imports)
         {
             string path = file.Path;
             var row = new Grid { ColumnSpacing = 6, VerticalOptions = LayoutOptions.Center, ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto), new(GridLength.Auto) } };
-            row.Add(new Label { Text = Path.GetFileName(path), TextColor = Color.FromArgb("#414761"), LineBreakMode = LineBreakMode.MiddleTruncation, VerticalOptions = LayoutOptions.Center }, 0);
+            bool directory = Directory.Exists(path);
+            row.Add(new Label { Text = (directory ? "文件夹 · " : "") + Path.GetFileName(path), TextColor = Color.FromArgb("#414761"), LineBreakMode = LineBreakMode.MiddleTruncation, VerticalOptions = LayoutOptions.Center }, 0);
             var remove = new Button { Text = "移除", FontSize = 12, Padding = new Thickness(8, 3), BackgroundColor = Color.FromArgb("#F0F1F7"), TextColor = Color.FromArgb("#424865"), CornerRadius = 8 };
             var key = new Button { Text = filePasswords.ContainsKey(file) ? "已设密码" : "单独密码", FontSize = 12, Padding = new Thickness(8, 3), BackgroundColor = Color.FromArgb("#E8EAF3"), TextColor = Color.FromArgb("#313C70"), CornerRadius = 8 };
             key.Clicked += async (_, _) =>
@@ -350,7 +405,7 @@ public sealed partial class MainPage : ContentPage
                 file.Dispose();
                 RefreshFileList();
             };
-            row.Add(key, 1);
+            if (!directory) row.Add(key, 1);
             row.Add(remove, 2);
             fileList.Children.Add(row);
         }
@@ -360,6 +415,7 @@ public sealed partial class MainPage : ContentPage
     private async Task ExtractAsync()
     {
         if (imports.Count == 0) { SetStatus("请先添加支持的压缩文件。"); return; }
+        if (imports.Any(item => Directory.Exists(item.Path))) { SetStatus("文件夹用于创建压缩包，请先移除文件夹再解压。"); return; }
         CancellationTokenSource operation = BeginOperation();
         string? extractionRoot = null;
         try
@@ -368,8 +424,9 @@ public sealed partial class MainPage : ContentPage
             extractionRoot = Path.Combine(FileSystem.AppDataDirectory, "Extracted",
                 DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(extractionRoot);
+            resultRoot = extractionRoot;
             var failures = new List<string>();
-            var groups = ArchiveService.GroupInputs(imports.Select(item => item.Path));
+            var groups = ImportedFile.GroupImports(imports);
             int zipPage = extractEncoding.CodePage;
             var overrides = filePasswords.ToDictionary(item => item.Key.Path, item => item.Value);
             for (int i = 0; i < groups.Count; i++)
@@ -496,6 +553,7 @@ public sealed partial class MainPage : ContentPage
             SetStatus("正在创建：" + Path.GetFileName(output));
             var created = await Task.Run(() => ArchiveService.CreatePackageAsync(inputs, output, options, reporter, operation.Token), operation.Token);
             results.Clear(); results.AddRange(created);
+            resultRoot = folder;
             progress.Progress = 1;
             SetStatus(size > 0 ? $"已创建 {created.Count} 个分卷，点“分享最近结果”一并保存。" : "压缩完成：" + Path.GetFileName(created[0]));
         }

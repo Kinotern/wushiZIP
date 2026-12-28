@@ -59,7 +59,7 @@ public static partial class ArchiveService
                 if (kind == ArchiveKind.TarLpaq1) await Task.Run(() => job.Lpaq(raw, package, options.LpaqLevel), token);
                 else await Task.Run(() => job.EncodeXz(raw, package, options.Level), token);
             }
-            else if (kind is ArchiveKind.SevenZip or ArchiveKind.Sfx or ArchiveKind.ZipX)
+            else if (kind is ArchiveKind.SevenZip or ArchiveKind.Sfx or ArchiveKind.ZipX or ArchiveKind.Wim)
             {
                 string archive = kind == ArchiveKind.Sfx ? Path.Combine(work, "payload.7z") : package;
                 await Task.Run(() => new SevenJob(progress, token).Create(ExpandSources(inputs), archive, options), token);
