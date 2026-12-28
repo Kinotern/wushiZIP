@@ -42,7 +42,7 @@ public sealed class ImportedFile : IDisposable
     public static async Task CopyPartAsync(Stream source, Stream output, string name,
         IProgress<ArchiveProgress>? progress, CancellationToken token)
     {
-        if (progress == null || !source.CanSeek)
+        if (!source.CanSeek)
         {
             await source.CopyToAsync(output, token).ConfigureAwait(false);
             return;
@@ -57,16 +57,17 @@ public sealed class ImportedFile : IDisposable
                 token.ThrowIfCancellationRequested();
                 int read = await source.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
                 if (read == 0) break;
+                if (read > total - done) throw new IOException("导入时文件发生了变化：" + name);
                 await output.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
                 done += read;
-                if (done > total) throw new IOException("导入时文件发生了变化：" + name);
+                if (progress == null) continue;
                 int percent = (int)(100.0 * done / total);
                 if (percent == last) continue;
                 last = percent;
                 progress.Report(new($"{name} · {done / 1048576.0:F1} / {total / 1048576.0:F1} MiB", percent));
             }
             if (done != total) throw new IOException("文件未完整读取，请检查是否已下载：" + name);
-            if (total == 0) progress.Report(new(name, 100));
+            if (total == 0) progress?.Report(new(name, 100));
         }
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }

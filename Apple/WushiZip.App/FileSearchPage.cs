@@ -53,7 +53,12 @@ internal sealed class FileSearchPage : ContentPage
             }
             catch (Exception ex) { status.Text = "无法复制：" + ex.Message; }
         };
-        cancel.Clicked += (_, _) => { cancel.IsEnabled = false; importing?.Cancel(); };
+        cancel.Clicked += (_, _) =>
+        {
+            cancel.IsEnabled = false;
+            status.Text = "正在取消导入…";
+            importing?.Cancel();
+        };
         var choose = new Button { Text = "选择目录" };
         var reload = new Button { Text = "刷新" };
         choose.Clicked += (_, _) => Choose();
@@ -192,13 +197,22 @@ internal sealed class FileSearchPage : ContentPage
         var staged = new List<ImportedFile>();
         try
         {
+            status.Text = "正在准备所选文件…";
             if (volumes.IsChecked)
                 files = await Task.Run(() => ArchiveService.IncludeSiblingVolumes(files, task.Token), task.Token);
             foreach (var file in files)
             {
-                status.Text = $"正在添加 {staged.Count + 1}/{files.Length}…";
-                var area = Path.Combine(FileSystem.CacheDirectory, "inbox");
-                staged.Add(await Task.Run(() => ImportedFile.CopyFromDirectoryAsync(file, area, task.Token), task.Token));
+                task.Token.ThrowIfCancellationRequested();
+                int index = staged.Count;
+                using var url = NSUrl.FromFilename(file);
+                var document = new FileImport(url);
+                status.Text = $"正在读取 {index + 1}/{files.Length}：{document.FileName}…";
+                var reporter = new Progress<ArchiveProgress>(p =>
+                {
+                    if (importing != task || task.IsCancellationRequested || staged.Count != index) return;
+                    status.Text = $"导入 {index + 1}/{files.Length} · {p.Percent}% · {p.Message}";
+                });
+                staged.Add(await document.CopyAsync("inbox", task.Token, reporter));
             }
             task.Token.ThrowIfCancellationRequested();
             accept(staged); staged.Clear();

@@ -584,6 +584,9 @@ static async Task TestDocumentImports(string cache)
     using var truncated = new ShortRead(data);
     await Expect<IOException>(() => ImportedFile.CopyAsync(truncated, "broken.zip", cache, default, changes));
     Check(!Directory.EnumerateDirectories(cache).Any(), "incomplete provider read is never published");
+    truncated.Position = 0;
+    await Expect<IOException>(() => ImportedFile.CopyAsync(truncated, "silent.zip", cache, default));
+    Check(!Directory.EnumerateDirectories(cache).Any(), "imports without progress also reject and clean up short reads");
     using var grouped = await ImportedFile.CopyGroupAsync(["卷.zip.002", "卷.zip.001"], async (name, output) =>
     {
         using var part = new MemoryStream(name.EndsWith("001") ? data[..1000] : data[1000..]);

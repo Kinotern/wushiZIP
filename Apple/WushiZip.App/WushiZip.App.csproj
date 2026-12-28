@@ -12,7 +12,7 @@
     <ApplicationTitle>wushiZIP</ApplicationTitle>
     <ApplicationId>com.wushizip.apple</ApplicationId>
     <ApplicationDisplayVersion>1.7.1</ApplicationDisplayVersion>
-    <ApplicationVersion>174</ApplicationVersion>
+    <ApplicationVersion>175</ApplicationVersion>
     <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-ios'">15.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-maccatalyst'">17.0</SupportedOSPlatformVersion>
   </PropertyGroup>
