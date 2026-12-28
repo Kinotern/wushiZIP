@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -41,7 +42,7 @@ jobs:
         shell: msys2 {0}
         run: cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
       - name: Restore pinned Windows build inputs
-        run: python scripts/build/restore_inputs.py windows
+        run: python scripts/build/restore_inputs.py windows --from-git
       - name: Build application and installer
         run: python scripts/build/windows.py
       - name: Verify standalone installer
@@ -55,16 +56,21 @@ jobs:
           if-no-files-found: error
 
   android:
+    outputs:
+      preview: ${{ steps.preview.outputs.artifact-id }}
     environment: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'android-release' || 'android-test' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Restore pinned Android build inputs
+        run: python scripts/build/restore_inputs.py android --from-git
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -91,13 +97,12 @@ jobs:
       - name: Build HatchZip Android native library
         shell: cmd
         run: python scripts/build/android_native.py --ndk "%ANDROID_HOME%/ndk/30.0.16248370" --output artifacts/android-native/libhatchzip_android.so
-      - name: Restore pinned Android build inputs
-        run: python scripts/build/restore_inputs.py android
       - name: Build isolated preview APK
         run: python android/android/build_android.py --sdk "$env:ANDROID_HOME" --build-dir artifacts/preview --hatchzip-library artifacts/android-native/libhatchzip_android.so --unsigned --test-package
       - name: Sign and verify preview
         run: python scripts/build/sign_android.py preview artifacts/preview
       - uses: actions/upload-artifact@v6
+        id: preview
         with:
           name: wushiZIP-android-arm64-preview
           path: artifacts/preview/*-arm64-preview.apk
@@ -148,6 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
@@ -156,7 +162,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Restore verified SFX module
-        run: python scripts/build/restore_inputs.py apple
+        run: python scripts/build/restore_inputs.py apple --from-git
       - name: Test Apple archive operations
         if: matrix.platform == 'macos'
         working-directory: Apple
@@ -251,7 +257,10 @@ jobs:
   bundle:
     name: Bundle all platforms
     needs: [windows, android, apple, linux]
-    if: "!cancelled() && needs.windows.result == 'success' && needs.apple.result == 'success' && needs.linux.result == 'success'"
+    # A release signing error should not hide an already uploaded preview.
+    if: >-
+      !cancelled() && needs.android.outputs.preview != '' && needs.windows.result == 'success' &&
+      needs.apple.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v6
