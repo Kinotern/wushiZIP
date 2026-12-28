@@ -171,8 +171,25 @@ jobs:
         run: |
           shasum -a 256 -c SHA256SUMS.txt
           if [[ "${{ matrix.platform }}" == macos ]]; then
+            # The runner can briefly hold a newly created DMG open after hdiutil create.
+            verify_dmg() {
+              local delay output
+              for delay in 0 2 4 8 16; do
+                sleep "$delay"
+                if output=$(LC_ALL=C hdiutil verify "$1" 2>&1); then
+                  printf '%s\n' "$output"
+                  return 0
+                fi
+                printf '%s\n' "$output" >&2
+                case "$output" in
+                  *"Resource temporarily unavailable"*|*"Resource busy"*) ;;
+                  *) return 1 ;;
+                esac
+              done
+              return 1
+            }
             for arch in arm64 x64; do
-              hdiutil verify "wushiZIP-maccatalyst-$arch.dmg"
+              verify_dmg "wushiZIP-maccatalyst-$arch.dmg" || exit 1
             done
           else
             ipa=wushiZIP-ios-arm64-UNSIGNED.ipa
