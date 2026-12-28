@@ -52,7 +52,9 @@ internal sealed class ArchiveToolsPage : ContentPage
         BackgroundColor = Color.FromArgb("#F5F6FA");
         foreach (string item in FileChecksums.Algorithms) algorithm.Items.Add(item);
         algorithm.SelectedIndex = 0;
-        var choose = ActionButton("浏览归档（分卷请一次选齐）", true);
+        var choose = ActionButton("浏览单个归档", true);
+        var parts = ActionButton("浏览分卷（选齐所有卷）");
+        parts.Clicked += async (_, _) => await RunAsync("浏览分卷", token => BrowseAsync(true, token));
         var imported = ActionButton("浏览待处理列表中的归档", true);
         imported.IsVisible = inputs.Count > 0;
         imported.Clicked += async (_, _) => await RunAsync("浏览归档", BrowseImportedAsync);
@@ -75,7 +77,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         regex.CheckedChanged += (_, e) => search.Placeholder = e.Value ? SearchFilter.RegexHint : "在此目录及子目录查找，如 *.pdf";
         reset.Clicked += (_, _) => Navigate(browser!.Folder);
         var clear = ActionButton("清空选择");
-        choose.Clicked += async (_, _) => await RunAsync("浏览归档", BrowseAsync);
+        choose.Clicked += async (_, _) => await RunAsync("浏览归档", token => BrowseAsync(false, token));
         export.Clicked += async (_, _) => await RunAsync("导出", ExportAsync);
         reclaim.Clicked += async (_, _) => await RunAsync("解压并释放缓存", ReleaseAsync);
         checksum.Clicked += async (_, _) => await RunAsync("文件校验", ChecksumAsync);
@@ -116,7 +118,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         zipEncoding.SelectedIndexChanged += (_, _) => archive?.ClearPreview();
         commands.Add(zipEncoding);
         commands.Add(imported);
-        commands.Add(choose);
+        commands.Add(Row(choose, parts));
         commands.Add(browserPanel);
         commands.Add(new BoxView { HeightRequest = 1, Color = Color.FromArgb("#D9DBEB") });
         commands.Add(algorithm);
@@ -198,15 +200,23 @@ internal sealed class ArchiveToolsPage : ContentPage
         });
     }
 
-    private async Task BrowseAsync(CancellationToken token)
+    private async Task BrowseAsync(bool multiple, CancellationToken token)
     {
-        var picked = await FilePicker.Default.PickMultipleAsync(new PickOptions { PickerTitle = "选择一个归档或同一组全部分卷" });
-        var files = new Dictionary<string, FileResult>();
-        foreach (var file in picked ?? [])
+        var picked = await FileImport.PickAsync(multiple, token);
+        if (picked.Length == 0) return;
+        if (picked.Select(file => file.DirectoryName).Distinct().Count() != 1)
+            throw new IOException("请从同一个目录选择分卷。");
+        var files = new Dictionary<string, FileImport>();
+        foreach (var file in picked)
             if (!files.TryAdd(file.FileName, file)) throw new IOException("请移除重复的文件：" + file.FileName);
-        if (files.Count == 0) return;
-        var candidate = await ImportedFile.CopyGroupAsync(files.Keys, name => files[name].OpenReadAsync(),
-            Path.Combine(FileSystem.CacheDirectory, "archive-tools"), token);
+        message.Text = "正在读取归档…";
+        var reporter = Reporter(token);
+        var candidate = await ImportedFile.CopyGroupAsync(files.Keys, (name, output) => files[name].ReadAsync(async path =>
+        {
+            using var input = File.OpenRead(path);
+            await ImportedFile.CopyPartAsync(input, output, name, reporter, token);
+            return true;
+        }, token), Path.Combine(FileSystem.CacheDirectory, "archive-tools"), token);
         await OpenAsync(candidate, password.Text, token);
     }
 
@@ -224,9 +234,8 @@ internal sealed class ArchiveToolsPage : ContentPage
         return groups[index];
     }
 
-    private static Task<ImportedFile> CopyGroupAsync(ArchiveService.InputGroup group, CancellationToken token) =>
-        ImportedFile.CopyGroupAsync(group.Paths, path => Task.FromResult<Stream>(File.OpenRead(path)),
-            Path.Combine(FileSystem.CacheDirectory, "archive-tools"), token);
+    private Task<ImportedFile> CopyGroupAsync(ArchiveService.InputGroup group, CancellationToken token) =>
+        ImportedFile.CopyLocalGroupAsync(group, Path.Combine(FileSystem.CacheDirectory, "archive-tools"), Reporter(token), token);
 
     private async Task BrowseImportedAsync(CancellationToken token)
     {
@@ -416,7 +425,7 @@ internal sealed class ArchiveToolsPage : ContentPage
 
     private async Task ChecksumAsync(CancellationToken token)
     {
-        var files = (await FilePicker.Default.PickMultipleAsync(new PickOptions { PickerTitle = "选择要计算校验码的文件" }))?.ToArray();
+        var files = await FileImport.PickAsync(true, token);
         if (files is not { Length: > 0 }) return;
         string selected = algorithm.SelectedItem?.ToString() ?? "SHA-256";
         var values = new List<string>();
@@ -425,8 +434,11 @@ internal sealed class ArchiveToolsPage : ContentPage
         {
             token.ThrowIfCancellationRequested();
             message.Text = $"正在校验 {values.Count + 1}/{files.Length}：{file.FileName}";
-            await using var input = await file.OpenReadAsync();
-            var value = await Task.Run(() => FileChecksums.ComputeAsync(input, selected, token, file.FileName), token);
+            var value = await file.ReadAsync(async path =>
+            {
+                using var input = File.OpenRead(path);
+                return await FileChecksums.ComputeAsync(input, selected, token, file.FileName);
+            }, token);
             values.Add(files.Length == 1 ? value : $"{value} *{file.FileName}");
             progress.Progress = (double)values.Count / files.Length;
         }
@@ -444,7 +456,7 @@ internal sealed class ArchiveToolsPage : ContentPage
     private async Task ManifestAsync(bool verify, CancellationToken token)
     {
         var selected = algorithm.SelectedItem?.ToString() ?? "SHA-256";
-        var file = verify ? await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择校验码清单" }) : null;
+        var file = verify ? (await FileImport.PickAsync(false, token)).FirstOrDefault() : null;
         if (verify && file == null) return;
         var reporter = Reporter(token);
         string? report = null;
@@ -455,8 +467,11 @@ internal sealed class ArchiveToolsPage : ContentPage
                 report = "已保存：" + await Task.Run(() => ChecksumManifest.CreateAsync(root, selected, reporter, token), token);
                 return;
             }
-            await using var stream = await file.OpenReadAsync();
-            report = (await Task.Run(() => ChecksumManifest.VerifyAsync(stream, root, selected, reporter, token), token)).ToString();
+            report = await file.ReadAsync(async path =>
+            {
+                using var stream = File.OpenRead(path);
+                return (await ChecksumManifest.VerifyAsync(stream, root, selected, reporter, token)).ToString();
+            }, token);
         }, token);
         if (report == null || token.IsCancellationRequested) return;
         message.Text = report;
@@ -464,29 +479,32 @@ internal sealed class ArchiveToolsPage : ContentPage
         if (await DisplayAlertAsync(selected, report, "复制结果", "关闭")) await Clipboard.Default.SetTextAsync(report);
     }
 
-    private async Task UseZipAsync(Func<Stream, string, Task> run, CancellationToken token)
+    private async Task<T?> UseZipAsync<T>(Func<Stream, string, Task<T>> run, CancellationToken token) where T : class
     {
         var group = await PickGroupAsync(true);
         token.ThrowIfCancellationRequested();
         if (group == null)
         {
-            var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "选择未加密 ZIP" });
-            if (picked == null) return;
-            await using var stream = await picked.OpenReadAsync();
-            await run(stream, picked.FileName);
-            return;
+            var picked = (await FileImport.PickAsync(false, token)).FirstOrDefault();
+            if (picked == null) return null;
+            return await picked.ReadAsync(async path =>
+            {
+                using var stream = File.OpenRead(path);
+                return await run(stream, picked.FileName);
+            }, token);
         }
         if (group.Error != null) throw new IOException(group.Error);
         using var joined = group.Paths.Length == 1 && Path.GetFileName(group.Paths[0]) == group.Name ? null : await CopyGroupAsync(group, token);
         await using var source = File.OpenRead(joined?.Path ?? group.Paths[0]);
-        await run(source, group.Name);
+        return await run(source, group.Name);
     }
 
-    private Task RecoverAsync(CancellationToken token) => UseZipAsync(async (input, _) =>
+    private async Task RecoverAsync(CancellationToken token)
     {
         var reporter = Reporter(token);
         string parent = Path.Combine(FileSystem.AppDataDirectory, "Extracted");
-        var result = await Task.Run(() => ZipJobs.RecoverAsync(input, parent, reporter, token), token);
+        var result = await UseZipAsync((input, _) => Task.Run(() => ZipJobs.RecoverAsync(input, parent, reporter, token), token), token);
+        if (result == null) return;
         var recovered = ResultFolder(parent, result.Files);
         Publish(result.Files, result.FromLocalHeaders ? "目录已损坏，按本地文件头恢复" : "恢复完成", recovered == null ? null : Path.Combine(recovered, "files"));
         if (result.FromLocalHeaders)
@@ -496,7 +514,7 @@ internal sealed class ArchiveToolsPage : ContentPage
         }
         if (result.Skipped.Count > 0)
             message.Text += $" 跳过 {result.Skipped.Count} 个损坏或不支持的条目：" + string.Join("、", result.Skipped.Take(3)) + (result.Skipped.Count > 3 ? "…" : "");
-    }, token);
+    }
 
     private async Task ResumeAsync(CancellationToken token)
     {
@@ -513,11 +531,8 @@ internal sealed class ArchiveToolsPage : ContentPage
         }
         if (job is null)
         {
-            await UseZipAsync(async (input, name) =>
-            {
-                message.Text = "正在保存续解压快照…";
-                job = await Task.Run(() => ZipJobs.CreateAsync(input, name, root, token), token);
-            }, token);
+            message.Text = "正在保存续解压快照…";
+            job = await UseZipAsync((input, name) => Task.Run(() => ZipJobs.CreateAsync(input, name, root, token), token), token);
             if (job == null) return;
         }
         resumable = true;

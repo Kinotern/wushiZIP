@@ -63,6 +63,13 @@ dotnet publish "$APP" -c Release -f net11.0-ios -r ios-arm64 -p:AppleTargetFrame
 DEVICE="$(find "$ROOT/artifacts/apple/WushiZip.App/bin/Release/net11.0-ios/ios-arm64" -maxdepth 2 -name '*.app' -type d -print -quit)"
 test -n "$DEVICE"
 verify_assets "$DEVICE"
+python3 - "$DEVICE/Info.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as stream:
+    info = plistlib.load(stream)
+if not {1, 2}.issubset(info.get('UIDeviceFamily', [])) or not info.get('LSSupportsOpeningDocumentsInPlace'):
+    sys.exit('Expected a universal iPhone/iPad app with open-in-place enabled')
+PY
 IPA_STAGE="$(mktemp -d)"
 mkdir -p "$IPA_STAGE/Payload"
 ditto "$DEVICE" "$IPA_STAGE/Payload/wushiZIP.app"

@@ -46,6 +46,9 @@ public sealed partial class MainPage : ContentPage
     private ImportedFile? cover;
     private readonly ProgressBar progress = new() { Progress = 0 };
     private readonly Button cancelButton = MakeButton("取消任务", "#E8EAF3");
+    private readonly Label importStatus = new() { TextColor = Color.FromArgb("#303750"), MaxLines = 3 };
+    private readonly ProgressBar importProgress = new();
+    private readonly VerticalStackLayout importPanel = new() { Spacing = 6, IsVisible = false };
 
     private CancellationTokenSource? activeOperation;
     private readonly Label status = new() { Text = "支持 ENC、MP4、7Z 自解压 EXE 等格式。处理完成后可通过分享导出。" };
@@ -125,6 +128,14 @@ public sealed partial class MainPage : ContentPage
         var heading = new Label { Text = "wushiZIP", FontSize = 30, FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#202548") };
         var subtitle = new Label { Text = "iOS / macOS · 压缩、解压和归档工具", FontSize = 14, TextColor = Color.FromArgb("#626985") };
         var addButton = MakeButton("添加文件", "#5A66E8");
+        var multiButton = MakeButton("多选 / 分卷", "#313C70");
+        operationButtons.Add(multiButton);
+        multiButton.Clicked += async (_, _) => await AddFilesAsync(true);
+        var stopImport = MakeButton("取消导入", "#313C70");
+        stopImport.Clicked += (_, _) => activeOperation?.Cancel();
+        importPanel.Add(importStatus);
+        importPanel.Add(importProgress);
+        importPanel.Add(stopImport);
         var addFolder = MakeButton("添加文件夹压缩", "#313C70");
         addFolder.Clicked += async (_, _) => await AddFolderAsync();
         var saveFolder = MakeButton("保存最近结果到文件夹（保留目录结构）", "#313C70");
@@ -140,7 +151,7 @@ public sealed partial class MainPage : ContentPage
         operationButtons.Add(searchButton);
         var removeButton = MakeButton("清空列表", "#E8EAF3");
         removeButton.TextColor = Color.FromArgb("#303750");
-        addButton.Clicked += async (_, _) => await AddFilesAsync();
+        addButton.Clicked += async (_, _) => await AddFilesAsync(false);
         removeButton.Clicked += (_, _) =>
         {
             if (activeOperation is not null) return;
@@ -151,7 +162,13 @@ public sealed partial class MainPage : ContentPage
             SetStatus("文件列表已清空。");
         };
 
-        var actionRow = new HorizontalStackLayout { Spacing = 10, Children = { addButton, removeButton } };
+        var actionRow = new Grid { ColumnSpacing = 6, ColumnDefinitions = { new(GridLength.Star), new(GridLength.Star), new(GridLength.Star) } };
+        foreach (var button in new[] { addButton, multiButton, removeButton })
+        {
+            button.Padding = new Thickness(3, 10);
+            button.FontSize = 14;
+            actionRow.Add(button, actionRow.Children.Count);
+        }
         var extractButton = MakeButton("解压所选文件", "#313C70");
         var compressButton = MakeButton("创建压缩包", "#5A66E8");
         var shareButton = MakeButton("分享最近结果", "#E8EAF3");
@@ -191,7 +208,7 @@ public sealed partial class MainPage : ContentPage
             Children =
             {
                 new Label { Text = "待处理文件", FontSize = 18, FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
-                actionRow, addFolder, searchButton, fileList,
+                actionRow, importPanel, addFolder, searchButton, fileList,
                 new BoxView { HeightRequest = 1, Color = Color.FromArgb("#E9EAF1") },
                 new Label { Text = "压缩设置", FontAttributes = FontAttributes.Bold, TextColor = Color.FromArgb("#262B45") },
                 formatPicker, formatHint, levelPicker, packageSettings, outputName, compressButton,
@@ -253,25 +270,78 @@ public sealed partial class MainPage : ContentPage
         finally { EndOperation(operation); }
     }
 
-    private async Task AddFilesAsync()
+    // Cold launches can deliver URLs before the MAUI window exists. Do not interrupt
+    // an active task or discard edits on a subpage to display a new document.
+    private static readonly Queue<FileImport[]> pending = new();
+    private static MainPage? visiblePage;
+
+    internal static bool OpenDocuments(IEnumerable<UIKit.UIOpenUrlContext> contexts)
+    {
+        var documents = contexts.Select(c => c.Url).Where(url => url.IsFileUrl && url.Path != null)
+            .Select(url => new FileImport(url)).ToArray();
+        if (documents.Length == 0) return false;
+        pending.Enqueue(documents);
+        visiblePage?.ScheduleImport();
+        return true;
+    }
+
+    protected override void OnAppearing()
+    {
+        base.OnAppearing();
+        visiblePage = this;
+        ScheduleImport();
+    }
+
+    protected override void OnDisappearing()
+    {
+        if (visiblePage == this) visiblePage = null;
+        base.OnDisappearing();
+    }
+
+    private void ScheduleImport()
+    {
+        if (pending.Count == 0) return;
+        Dispatcher.Dispatch(async () =>
+        {
+            if (visiblePage == this && activeOperation == null && pending.TryDequeue(out var files))
+                await AddFilesAsync(false, files);
+        });
+    }
+
+    private async Task AddFilesAsync(bool multiple, FileImport[]? documents = null)
     {
         if (activeOperation is not null) return;
         var operation = BeginOperation();
         try
         {
-            var picked = await FilePicker.Default.PickMultipleAsync(new PickOptions { PickerTitle = "选择压缩包或待压缩文件" });
-            if (picked is null) return;
+            var picked = documents ?? await FileImport.PickAsync(multiple, operation.Token);
+            if (picked.Length == 0) return;
+            cancelButton.IsVisible = false;
+            importPanel.IsVisible = true;
             int added = 0;
             foreach (var file in picked)
             {
-                imports.Add(await FileImport.CopyAsync(file, "inbox", operation.Token));
+                int index = added;
+                importStatus.Text = $"正在读取 {index + 1}/{picked.Length}：{file.FileName}…";
+                importProgress.Progress = (double)index / picked.Length;
+                var reporter = new Progress<ArchiveProgress>(p =>
+                {
+                    if (activeOperation != operation || operation.IsCancellationRequested || index != added) return;
+                    importProgress.Progress = (index + p.Percent / 100.0) / picked.Length;
+                    importStatus.Text = $"导入 {index + 1}/{picked.Length} · {p.Percent}% · {p.Message}";
+                });
+                imports.Add(await file.CopyAsync("inbox", operation.Token, reporter));
                 added++;
             }
             SetStatus($"已添加 {added} 个文件。");
         }
         catch (OperationCanceledException) { SetStatus("已停止导入，已添加的文件仍可使用。"); }
-        catch (Exception error) { SetStatus("添加文件失败：" + error.Message); }
-        finally { EndOperation(operation); RefreshFileList(); }
+        catch (Exception error)
+        {
+            SetStatus("添加文件失败：" + error.Message);
+            await DisplayAlertAsync("添加文件失败", error.Message + "\n也可点“查找文件”选择所在目录后添加。", "知道了");
+        }
+        finally { importPanel.IsVisible = false; EndOperation(operation); RefreshFileList(); }
     }
 
     private async Task ChooseCoverAsync()
@@ -293,10 +363,10 @@ public sealed partial class MainPage : ContentPage
                 if (choice != "更换封面") return;
             }
             string type = Format == ArchiveKind.Mkv ? "MKV" : "MP4";
-            var file = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = $"选择 {type} 封面视频" });
+            var file = (await FileImport.PickAsync(false, operation.Token)).FirstOrDefault();
             if (file == null) return;
             if (!file.FileName.EndsWith("." + type, StringComparison.OrdinalIgnoreCase)) throw new IOException($"请选择 {type} 视频。");
-            var replacement = await FileImport.CopyAsync(file, "covers", operation.Token);
+            var replacement = await file.CopyAsync("covers", operation.Token);
             cover?.Dispose();
             cover = replacement;
             coverButton.Text = "封面：" + file.FileName + " · 更换或重置";
@@ -596,6 +666,7 @@ public sealed partial class MainPage : ContentPage
         fileList.IsEnabled = true;
         cancelButton.IsVisible = false;
         operation.Dispose();
+        ScheduleImport();
     }
 
     private async Task ShareResultsAsync()

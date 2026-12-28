@@ -12,16 +12,17 @@ public sealed class ImportedFile : IDisposable
     private string? sourceDirectory;
 
     // Private copies each live in a different random folder. Preserve the user's
-    // directory boundary for search imports, not the temporary copy's location.
+    // directory boundary for picker and search imports, not the temporary copy's location.
     public static IReadOnlyList<ArchiveService.InputGroup> GroupImports(IEnumerable<ImportedFile> files) =>
         files.GroupBy(file => file.sourceDirectory, StringComparer.Ordinal)
             .SelectMany(group => ArchiveService.GroupInputs(group.Select(file => file.Path))).ToArray();
 
-    public static async Task<ImportedFile> CopyFromDirectoryAsync(string file, string area, CancellationToken token)
+    public static async Task<ImportedFile> CopyFromDirectoryAsync(string file, string area, CancellationToken token,
+        IProgress<ArchiveProgress>? progress = null, string? originalPath = null)
     {
-        var source = System.IO.Path.GetFullPath(file);
-        await using var input = File.OpenRead(source);
-        var copy = await CopyAsync(input, System.IO.Path.GetFileName(source), area, token);
+        var source = System.IO.Path.GetFullPath(originalPath ?? file);
+        using var input = File.OpenRead(file);
+        var copy = await CopyAsync(input, System.IO.Path.GetFileName(source), area, token, progress);
         copy.sourceDirectory = System.IO.Path.GetDirectoryName(source);
         return copy;
     }
@@ -34,8 +35,41 @@ public sealed class ImportedFile : IDisposable
         Path = System.IO.Path.Combine(folder, name);
     }
 
-    public static async Task<ImportedFile> CopyAsync(Stream source, string name, string area, CancellationToken token)
-        => await CreateAsync(name, area, output => source.CopyToAsync(output, token), token);
+    public static Task<ImportedFile> CopyAsync(Stream source, string name, string area, CancellationToken token,
+        IProgress<ArchiveProgress>? progress = null)
+        => CreateAsync(name, area, output => CopyPartAsync(source, output, name, progress, token), token);
+
+    public static async Task CopyPartAsync(Stream source, Stream output, string name,
+        IProgress<ArchiveProgress>? progress, CancellationToken token)
+    {
+        if (progress == null || !source.CanSeek)
+        {
+            await source.CopyToAsync(output, token).ConfigureAwait(false);
+            return;
+        }
+        long total = source.Length - source.Position, done = 0;
+        int last = -1;
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(256 * 1024);
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int read = await source.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
+                if (read == 0) break;
+                await output.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+                done += read;
+                if (done > total) throw new IOException("导入时文件发生了变化：" + name);
+                int percent = (int)(100.0 * done / total);
+                if (percent == last) continue;
+                last = percent;
+                progress.Report(new($"{name} · {done / 1048576.0:F1} / {total / 1048576.0:F1} MiB", percent));
+            }
+            if (done != total) throw new IOException("文件未完整读取，请检查是否已下载：" + name);
+            if (total == 0) progress.Report(new(name, 100));
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+    }
 
     public static async Task<ImportedFile> CopyFolderAsync(string source, string area, CancellationToken token)
     {
@@ -48,8 +82,19 @@ public sealed class ImportedFile : IDisposable
         catch { copy.Dispose(); throw; }
     }
 
+    public static Task<ImportedFile> CopyLocalGroupAsync(ArchiveService.InputGroup group, string area,
+        IProgress<ArchiveProgress>? progress, CancellationToken token)
+    {
+        if (group.Error != null) throw new IOException(group.Error);
+        return Task.Run(() => CopyGroupAsync(group.Paths, async (part, output) =>
+        {
+            using var source = File.OpenRead(part);
+            await CopyPartAsync(source, output, System.IO.Path.GetFileName(part), progress, token);
+        }, area, token), token);
+    }
+
     // A picker may return files from different providers. Stream each part directly into one private copy.
-    public static Task<ImportedFile> CopyGroupAsync(IEnumerable<string> names, Func<string, Task<Stream>> open,
+    public static Task<ImportedFile> CopyGroupAsync(IEnumerable<string> names, Func<string, Stream, Task> append,
         string area, CancellationToken token)
     {
         var groups = ArchiveService.GroupInputs(names);
@@ -61,8 +106,7 @@ public sealed class ImportedFile : IDisposable
             foreach (string part in group.Paths)
             {
                 token.ThrowIfCancellationRequested();
-                await using var input = await open(part);
-                await input.CopyToAsync(output, token);
+                await append(part, output);
             }
         }, token);
     }

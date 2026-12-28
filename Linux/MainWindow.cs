@@ -173,14 +173,14 @@ internal sealed class MainWindow : Workspace
                 if (command == "browse")
                 {
                     var secret = group.ResolvePassword(overrides, encKey, key);
-                    using var snapshot = await ImportedFile.CopyGroupAsync(group.Paths, p => Task.FromResult<Stream>(File.OpenRead(p)), Path.GetTempPath(), token);
+                    using var snapshot = await ImportedFile.CopyLocalGroupAsync(group, Path.GetTempPath(), reporter, token);
                     var browser = await BrowserWindow.OpenAsync(snapshot, destination, secret, page, token);
                     details.Text = await browser.ShowDialog<string?>(this) ?? "已关闭浏览。";
                     return;
                 }
                 if (!group.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) throw new IOException("此操作仅支持未加密 ZIP。");
                 using var merged = group.Paths.Length == 1 && group.Name == Path.GetFileName(group.Paths[0]) ? null :
-                    await ImportedFile.CopyGroupAsync(group.Paths, p => Task.FromResult<Stream>(File.OpenRead(p)), Path.GetTempPath(), token);
+                    await ImportedFile.CopyLocalGroupAsync(group, Path.GetTempPath(), reporter, token);
                 await using var source = File.OpenRead(merged?.Path ?? group.Paths[0]);
                 if (command == "recover")
                 {

@@ -231,6 +231,7 @@ try
     Check(recoveredPrefix.Files.Count == 3 && !Directory.EnumerateFiles(recovery, "*.tmp", SearchOption.AllDirectories).Any(), "truncated local entry not published");
 
     string cache = Path.Combine(root, "cache");
+    await TestDocumentImports(cache);
     string release = Path.Combine(root, "released");
     using var original = File.OpenRead(source);
     using var copy = await ImportedFile.CopyAsync(original, "例.zip", cache, default);
@@ -502,8 +503,7 @@ try
     Check(joined.ResolvePassword(overrides, "ENC", "统一") == "单独", "per-volume override applies to entire group");
     overrides[parts[0]] = "其他";
     await Expect<IOException>(() => Task.FromResult(joined.ResolvePassword(overrides, null, null)));
-    var picker = parts.ToDictionary(p => Path.GetFileName(p));
-    using (var imported = await ImportedFile.CopyGroupAsync(picker.Keys.Reverse(), key => Task.FromResult<Stream>(File.OpenRead(picker[key])), cache, default))
+    using (var imported = await ImportedFile.CopyLocalGroupAsync(joined, cache, new ImportProbe(), default))
     {
         Check((await ArchiveService.ListAsync(imported.Path, "测试")).Single().Path == Path.GetFileName(originalFile), "multi-select volumes in browser");
         string entry = Path.GetFileName(originalFile);
@@ -566,6 +566,32 @@ try
 }
 finally { Directory.Delete(root, recursive: true); }
 
+static async Task TestDocumentImports(string cache)
+{
+    var data = new byte[2 * 1024 * 1024 + 37];
+    new Random(42).NextBytes(data);
+    using var input = new MemoryStream(data);
+    var changes = new ImportProbe();
+    using (var file = await ImportedFile.CopyAsync(input, "金融风险管理.zip", cache, default, changes))
+    {
+        Check(File.ReadAllBytes(file.Path).SequenceEqual(data) && changes.Values is [< 100, .., 100]
+            && changes.Values.SequenceEqual(changes.Values.Distinct().Order()), "picker import reports bounded incremental progress and preserves bytes");
+    }
+    using var stop = new CancellationTokenSource();
+    input.Position = 0;
+    await Expect<OperationCanceledException>(() => ImportedFile.CopyAsync(input, "cancel.zip", cache, stop.Token, new StopOnProgress(stop)));
+    Check(input.Position < input.Length && !Directory.EnumerateDirectories(cache).Any(), "cancel interrupts large imports and removes partial file");
+    using var truncated = new ShortRead(data);
+    await Expect<IOException>(() => ImportedFile.CopyAsync(truncated, "broken.zip", cache, default, changes));
+    Check(!Directory.EnumerateDirectories(cache).Any(), "incomplete provider read is never published");
+    using var grouped = await ImportedFile.CopyGroupAsync(["卷.zip.002", "卷.zip.001"], async (name, output) =>
+    {
+        using var part = new MemoryStream(name.EndsWith("001") ? data[..1000] : data[1000..]);
+        await ImportedFile.CopyPartAsync(part, output, name, changes, default);
+    }, cache, default);
+    Check(File.ReadAllBytes(grouped.Path).SequenceEqual(data), "coordinated volume reads append in order");
+}
+
 static async Task TestManifests(string root)
 {
     var folder = Directory.CreateDirectory(Path.Combine(root, "verify")).FullName;
@@ -595,6 +621,17 @@ static async Task TestManifests(string root)
     using var abort = new CancellationTokenSource();
     await Expect<OperationCanceledException>(() => ChecksumManifest.CreateAsync(folder, "MD5", new StopOnProgress(abort), abort.Token));
     Check(Directory.GetFiles(folder).SequenceEqual([path]), "cancelled manifest leaves no partial output");
+}
+
+sealed class ShortRead(byte[] bytes) : MemoryStream(bytes)
+{
+    public override long Length => base.Length + 1;
+}
+
+sealed class ImportProbe : IProgress<ArchiveProgress>
+{
+    public List<int> Values { get; } = [];
+    public void Report(ArchiveProgress value) => Values.Add(value.Percent);
 }
 
 sealed class ChangeOnce(string path) : IProgress<ArchiveProgress>
