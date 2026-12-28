@@ -21,13 +21,28 @@ def digest(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
-def restore(root, base, item, revision=None):
-    path = (root / item["path"]).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"Input path escapes the destination: {item['path']}")
+def prepare_path(root, name):
+    # Windows can give a missing path a different prefix from its resolved
+    # parent. Resolve only existing directories, before starting parallel I/O.
+    relative = Path(name)
+    if relative.anchor or not relative.name or ".." in relative.parts or ":" in name:
+        raise ValueError(f"Invalid input path: {name}")
+    parent = root
+    for part in relative.parts[:-1]:
+        directory = parent / part
+        directory.mkdir(exist_ok=True)
+        parent = directory.resolve(strict=True)
+        if not parent.is_relative_to(root):
+            raise ValueError(f"Input path escapes the destination: {name}")
+    path = parent / relative.name
+    if path.is_symlink() or (path.exists() and not path.resolve(strict=True).is_relative_to(root)):
+        raise ValueError(f"Input path escapes the destination: {name}")
+    return path
+
+
+def restore(path, base, item, revision=None):
     if path.is_file() and digest(path) == item["sha256"]:
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
     url = base + quote(item["source"])
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
         downloaded = Path(temp) / path.name
@@ -63,13 +78,17 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--from-git", action="store_true", help="Read the pinned commit from local Git history instead of downloading files")
     args = parser.parse_args()
-    root = args.root.resolve()
+    args.root.mkdir(parents=True, exist_ok=True)
+    root = args.root.resolve(strict=True)
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
     base = f"https://raw.githubusercontent.com/{lock['repository']}/{lock['commit']}/"
     entries = [item for item in lock["files"] if args.profile == "all" or args.profile in item["profiles"]]
+    targets = [prepare_path(root, item["path"]) for item in entries]
+    if len(set(targets)) != len(entries):
+        raise ValueError("Duplicate build input destination")
     with ThreadPoolExecutor(max_workers=4) as executor:
         revision = lock["commit"] if args.from_git else None
-        list(executor.map(lambda item: restore(root, base, item, revision), entries))
+        list(executor.map(lambda path, item: restore(path, base, item, revision), targets, entries))
     print(f"Verified {len(entries)} {args.profile} build inputs.")
 
 
