@@ -31,7 +31,7 @@ else:
     java = Path(java_exe).resolve().parent if java_exe else Path(r'C:\Program Files\Java\jdk-25.0.2\bin')
 
 required = (
-    java / 'java.exe', tools / 'aapt2.exe', tools / 'zipalign.exe',
+    java / 'java.exe', java / 'javac.exe', tools / 'aapt2.exe', tools / 'zipalign.exe',
     tools / 'aapt.exe', tools / 'lib' / 'd8.jar', tools / 'core-lambda-stubs.jar',
     platform, root / 'deps' / 'ecj-3.38.0.jar', root / 'deps' / 'commons-compress-1.21.jar',
     options.hatchzip_library, portable_library,
@@ -121,6 +121,7 @@ with zipfile.ZipFile(root / 'deps/commons-compress-1.21.jar') as commons:
     '完整解压并导出后从待处理列表移除任务，自动清理应用内副本；失败、取消、部分完成时保留任务。\n'
     '旧版或导出失败的应用内结果可从“查看结果”补导出；外部结果可直接查看和分享。\n'
     '新增独立归档工具：像文件夹一样浏览、提取所选、HatchZip暂停续解压及只读损坏ZIP恢复。\n'
+    '修复 ZIP 的 CRC 错误：未加密 ZIP 可按备用 CRC 复核；损坏项单独跳过，另存通过校验的文件与报告。\n'
     '空间回收默认关闭，会消耗原包；必须保留恢复记录。系统不允许原地处理时保留原包。\n'
     '原生任务完成后逐文件续导出，持久保存凭据后释放本地副本；失败可在未完成任务中继续。\n'
     '新归档工具尚未手机实机验证；不提供系统FUSE挂载，原生分卷选择尚未接入。\n'
@@ -143,6 +144,13 @@ arguments = ['-source', '8', '-target', '8', '-encoding', 'UTF-8', '-bootclasspa
 argfile = build / 'javac.args'
 argfile.write_text('\n'.join('"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"' for v in arguments), encoding='utf-8')
 run([java / 'java.exe', '-jar', root / 'deps' / 'ecj-3.38.0.jar', '-proc:none', '-warn:none', '@' + str(argfile)])
+# Exercise the actual Android classes before dexing, without packaging host tests.
+checks = build / 'crc-checks'
+check_cp = str(classes) + os.pathsep + classpath
+run([java / 'javac.exe', '-encoding', 'UTF-8', '-cp', check_cp, '-d', checks, root / 'ZipRepairChecks.java'])
+host_7z = shutil.which('7z.exe')
+run([java / 'java.exe', '-cp', str(checks) + os.pathsep + check_cp, 'com.wushizip.core.ZipRepairChecks']
+    + ([host_7z] if host_7z else []))
 appjar = build / 'app.jar'
 with zipfile.ZipFile(appjar, 'w', zipfile.ZIP_DEFLATED) as archive:
     for path in classes.rglob('*.class'): archive.write(path, path.relative_to(classes).as_posix())

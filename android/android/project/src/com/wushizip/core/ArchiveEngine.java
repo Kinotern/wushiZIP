@@ -59,7 +59,19 @@ public final class ArchiveEngine {
         input=firstVolume(input);stages=0;processed.clear();check();
         if(!new File(tool).isFile())throw new IOException("解压组件未找到");
         outputParent.mkdirs();work=new File(outputParent,".wushizip-"+UUID.randomUUID());if(!work.mkdirs())throw new IOException("无法创建输出目录");
-        try{File result=new File(work,"result");result.mkdir();processingTop=true;layer(input,result);processingTop=false;if(recursive)expand(result,1);check();if(cleanExpanded&&warnings.isEmpty()){for(File expanded:expandedSources){check();remove(expanded);}}File target=Restorers.unique(outputParent,stem(input)+"_解压");if(!result.renameTo(target))throw new IOException("无法发布解压结果");published=true;if(!warnings.isEmpty())successfulPasswords.clear();log((warnings.isEmpty()?"完成：":"部分完成（"+warnings.size()+" 个文件未展开）：")+target.getName());return target;}
+        try {
+            File result=new File(work,"result");result.mkdir();processingTop=true;
+            layer(input,result);processingTop=false;
+            if(recursive)expand(result,1);
+            check();
+            if(cleanExpanded&&warnings.isEmpty())for(File expanded:expandedSources){check();remove(expanded);}
+            File target=Restorers.unique(outputParent,stem(input)+"_解压");
+            if(!result.renameTo(target))throw new IOException("无法发布解压结果");
+            published=true;
+            if(!warnings.isEmpty())successfulPasswords.clear();
+            log((warnings.isEmpty()?"完成：":"部分完成（原包已保留）：")+target.getName());
+            return target;
+        }
         catch(Exception error){successfulPasswords.clear();published=false;throw error;}
         finally{processingTop=false;remove(work);}
     }
@@ -114,6 +126,13 @@ public final class ArchiveEngine {
     private void archive(File input,File output,String type)throws Exception{archiveInternal(input,output,type);archivePayloads++;}
     private void archiveInternal(File input,File output,String type)throws Exception{
         boolean zip="zip".equals(type)||"zip".equals(Restorers.extension(Restorers.head(input,32)))||ZipDirectory.inspect(input,cancelled)!=null;String error="无法解压：格式不支持、文件损坏或密码不正确";
+        // If the first header is lost, native autodetection may mistake the
+        // first member (e.g. BZip2) for the whole archive. Check the index first.
+        if (!zip && processingTop && input.equals(topInput) && "zip".equals(ext(input))
+                && ZipDirectory.inspect(input, cancelled, true) != null) {
+            zip = true;
+            type = "zip";
+        }
         List<String> candidates=passwords(false);Map<String,List<Charset>> filtered=null;if(zip){ZipPasswordProbe probe=null;try{probe=ZipPasswordProbe.open(input,cancelled);}catch(IOException ignored){}if(probe!=null){if(ZipPasswordProbe.find(probe,candidates,this::passwordEncodings,cancelled,this::log,match->quickZip(input,output,match.password,match.encoding)))return;if(probe.encrypted())throw new IOException("密码不正确、编码不匹配或文件损坏");candidates=Collections.singletonList("");}}else if(candidates.size()>=8&&passwordsHaveNoPriority()){String winner=findNativePassword(input,type,candidates);if(winner==null)throw new IOException("密码本未通过校验，或文件已损坏");candidates=Collections.singletonList(winner);}for(String pwd:candidates){check();List<Charset> choices=filtered==null?passwordEncodings(pwd):filtered.get(pwd);
             if(zip){boolean allRejected=!choices.isEmpty();
                 for(Charset encoding:choices){File dir=temporary("zip");try{
@@ -124,10 +143,36 @@ public final class ArchiveEngine {
                 if(!pwd.isEmpty()){boolean same=false;for(Charset cs:choices)try{if(Arrays.equals(encoded(pwd,cs),pwd.getBytes(StandardCharsets.UTF_8)))same=true;}catch(CharacterCodingException ignored){}if(!same){error="ZIP 密码或编码不匹配";continue;}}
             }
             File dir=temporary("archive");List<String> args=new ArrayList<>(Arrays.asList("l","-slt","-sccUTF-8","-p"+pwd));if(type!=null)args.add("-t"+type);args.add("--");args.add(input.getAbsolutePath());Command listing=run(args);
-            if(listing.code!=0||listing.text.contains("ERROR:")){error=friendly(listing.text);remove(dir);continue;}String entryListing=listing.text;int entryStart=entryListing.indexOf("----------");if(entryStart>=0)entryListing=entryListing.substring(entryStart+10);validateListing(entryListing,dir);
+            if(listing.code!=0||listing.text.contains("ERROR:")){
+                error=friendly(listing.text);remove(dir);
+                if(recoverDamagedZip(input,output,listing.text,listing.text))return;
+                continue;
+            }
+            String entryListing=listing.text;int entryStart=entryListing.indexOf("----------");if(entryStart>=0)entryListing=entryListing.substring(entryStart+10);validateListing(entryListing,dir);
             args=new ArrayList<>(Arrays.asList("x","-y","-aou","-sccUTF-8","-bsp1","-p"+pwd,"-o"+dir.getAbsolutePath()));if(type!=null)args.add("-t"+type);args.add("--");args.add(input.getAbsolutePath());log("解压："+input.getName());Command extracted=run(args);
             if(extracted.code==0&&!extracted.text.contains("ERROR:")){validateFiles(dir);merge(dir,output);Matcher volumes=Pattern.compile("(?m)^Volumes = (\\d+)\\r?$").matcher(listing.text);if(volumes.find())for(File member:ArchiveParts.nativeMembers(input,Integer.parseInt(volumes.group(1))))consumed(member);if(listingEncrypted(listing.text))learned(pwd,zip?StandardCharsets.UTF_8.name():"");remove(dir);return;}error=friendly(extracted.text);remove(dir);
+            if(recoverDamagedZip(input,output,entryListing,extracted.text))return;
         }throw new IOException(error);
+    }
+    private boolean recoverDamagedZip(File input, File output, String listing, String diagnostic) throws IOException {
+        if (!processingTop || !input.equals(topInput) || !"zip".equals(ext(input)) || listingEncrypted(listing)) return false;
+        String text = diagnostic.toLowerCase(Locale.ROOT);
+        if (text.contains("wrong password") || !(text.contains("crc failed") || text.contains("crc error")
+                || text.contains("headers error") || text.contains("data error") || text.contains("unexpected end of data"))) return false;
+        check();
+        // A damaged first local record also breaks strict ZIP identification.
+        // Require a real central directory before treating the file as a ZIP.
+        if (ZipDirectory.inspect(input, cancelled, true) == null) return false;
+        log("ZIP 数据或文件头损坏，正在逐项检查 CRC…");
+        File verified = temporary("crc-recovery");
+        ZipRepair.Result result = ZipDecoder.recover(input, verified, cancelled, this::log);
+        result.report(verified);
+        check();
+        merge(verified, output);
+        String summary = result.summary() + "。详见 CRC 修复报告，原包已保留。";
+        warnings.add(summary);
+        log(summary);
+        return true;
     }
     private boolean quickZip(File input,File output,String pwd,Charset encoding)throws Exception{File dir=temporary("zip-quick");try{if(ZipDecoder.extract(input,dir,pwd,encoding,cancelled,this::log)){merge(dir,output);if(zipEncrypted(input))learned(pwd,encoding.name());return true;}if(!pwd.isEmpty())return rawZip(input,output,pwd,encoding);}catch(IOException error){check();if(!pwd.isEmpty())try{return rawZip(input,output,pwd,encoding);}catch(IOException unsupported){check();}}finally{remove(dir);}return false;}
     private String findNativePassword(File input,String type,List<String> passwords)throws Exception{
@@ -150,7 +195,12 @@ public final class ArchiveEngine {
     // Inspect validated central-directory encryption flags, not merely a supplied password.
     private boolean zipEncrypted(File file)throws IOException{return ZipDirectory.encrypted(file,cancelled);}
     private void expand(File folder,int depth)throws Exception{
-        List<File> files=allFiles(folder);for(File file:files){check();if(!candidate(file)||ArchiveParts.isContinuation(file)||!processed.add(file.getCanonicalPath()))continue;
+        List<File> files=allFiles(folder);for(File file:files){
+            check();
+            // Installable packages are end products, even when they contain an archive.
+            // Explicitly opening one still uses the normal top-level extractor.
+            if (Arrays.asList("apk", "ipa", "dmg", "deb", "rpm", "aab", "msix", "appx").contains(ext(file))) continue;
+            if(!candidate(file)||ArchiveParts.isContinuation(file)||!processed.add(file.getCanonicalPath()))continue;
             if(depth>=12){warn(file,"达到12层上限，原文件已保留");continue;}
             File target=Restorers.unique(file.getParentFile(),stem(file)+"_解压"),attempt=temporary("nested");
             try{layer(firstVolume(file),attempt);move(attempt,target);expand(target,depth+1);}

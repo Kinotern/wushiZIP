@@ -72,7 +72,7 @@ public final class ZipDecoder {
         if (input == null || !input.isFile()) throw new IOException("输入文件不存在。");
         if (output == null) throw new IOException("未指定输出目录。");
         if (encoding == null) encoding = StandardCharsets.UTF_8;
-        List<Entry> entries = readDirectory(input, cancelled);
+        List<Entry> entries = readDirectory(input, cancelled, false);
         if (entries == null) return false;
 
         if (Files.isSymbolicLink(output.toPath())) throw new IOException("输出目录包含文件系统链接。");
@@ -170,7 +170,7 @@ public final class ZipDecoder {
         StrictInflaterStream(InputStream packed) { super(packed, new Inflater(true), BUFFER_SIZE); }
         public int read(byte[] buffer, int offset, int length) throws IOException {
             int count = super.read(buffer, offset, length);
-            if (count == -1 && !inf.finished()) throw new IOException("ZIP Deflate 数据不完整。");
+            if (count == -1 && !inf.finished()) throw new CorruptEntry("ZIP Deflate 数据不完整。");
             return count;
         }
         public void close() throws IOException { try { super.close(); } finally { inf.end(); } }
@@ -191,7 +191,38 @@ public final class ZipDecoder {
         }
     }
 
-    private static void copyVerified(InputStream input, File target, Entry entry,
+    private static final class CorruptEntry extends IOException {
+        CorruptEntry(String message) { super(message); }
+        CorruptEntry(String message, Throwable cause) { super(message, cause); }
+    }
+
+    // Commons Compress can report a malformed block as a plain IOException,
+    // both when opening a decoder and when reading it. Only isolate codec errors:
+    // source I/O, cancellation and writes to the output must still abort recovery.
+    private static IOException codecFailure(RangeInputStream packed, int method, Exception error) {
+        if (packed.readFailure != null) return packed.readFailure;
+        if (error instanceof InterruptedIOException) return (InterruptedIOException) error;
+        String format = method == 12 ? "BZip2" : "Deflate64";
+        return new CorruptEntry(format + " 数据损坏或块校验失败。", error);
+    }
+
+    private static InputStream recoveryStream(RangeInputStream packed, int method) throws IOException {
+        if (method != 9 && method != 12) return decode(packed, method);
+        try {
+            return new java.io.FilterInputStream(decode(packed, method)) {
+                @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+                    try { return in.read(bytes, offset, length); }
+                    catch (IOException | IllegalArgumentException | IllegalStateException | IndexOutOfBoundsException error) {
+                        throw codecFailure(packed, method, error);
+                    }
+                }
+            };
+        } catch (IOException | IllegalArgumentException | IllegalStateException | IndexOutOfBoundsException error) {
+            throw codecFailure(packed, method, error);
+        }
+    }
+
+    private static long copyVerified(InputStream input, File target, Entry entry,
                                      BooleanSupplier cancelled,Progress progress) throws IOException {
         boolean created = false, complete = false;
         CRC32 crc = new CRC32(); long written = 0;
@@ -204,15 +235,17 @@ public final class ZipDecoder {
                 while ((count = input.read(buffer)) != -1) {
                     checkCancelled(cancelled);
                     if (count == 0) continue;
-                    if (written > entry.size - count) throw new IOException("ZIP 文件大小超出目录记录。");
+                    if (written > entry.size - count) throw new CorruptEntry("ZIP 文件大小超出目录记录。");
                     out.write(buffer, 0, count); crc.update(buffer, 0, count); written += count;
                     progress.report(written,false);
                 }
-                if (written != entry.size) throw new IOException("ZIP 文件大小校验失败。");
-                if ((entry.method != 99 || entry.aesVersion != 2) && crc.getValue() != entry.crc)
-                    throw new IOException("ZIP CRC 完整性校验失败。");
+                if (written != entry.size) throw new CorruptEntry("ZIP 文件大小校验失败。");
+                if ((entry.method != 99 || entry.aesVersion != 2) && crc.getValue() != entry.crc
+                        && crc.getValue() != entry.alternateCrc)
+                    throw new CorruptEntry("ZIP CRC 完整性校验失败。");
             }
             complete = true;
+            return crc.getValue();
         } finally {
             if (created && !complete) Files.deleteIfExists(target.toPath());
         }
@@ -364,15 +397,17 @@ public final class ZipDecoder {
     private static final class Entry {
         String name;
         long localOffset, dataStart, boundary, compressedSize, size, crc;
+        long alternateCrc = -1;
+        boolean badHeader;
         int flags, method, actualMethod, aesVersion, strength, localTime;
         boolean directory;
         File target;
         boolean encrypted() { return method == 99 || (flags & 1) != 0; }
     }
 
-    private static List<Entry> readDirectory(File input, BooleanSupplier cancelled) throws IOException {
+    private static List<Entry> readDirectory(File input, BooleanSupplier cancelled, boolean recover) throws IOException {
         try (RandomAccessFile source = new RandomAccessFile(input, "r")) {
-            ZipDirectory directory=ZipDirectory.inspect(input,cancelled);
+            ZipDirectory directory=ZipDirectory.inspect(input,cancelled,recover);
             if(directory==null)return null;
             long centralStart=directory.centralStart,centralEnd=directory.centralEnd;
             long prefix=directory.prefix,count=directory.count;
@@ -435,18 +470,99 @@ public final class ZipDecoder {
                 public int compare(Entry a, Entry b) { return Long.compare(a.localOffset, b.localOffset); }
             });
             for (int index = 0; index < sorted.size(); index++) {
+                checkCancelled(cancelled);
                 Entry entry = sorted.get(index);
                 entry.boundary = index + 1 == sorted.size() ? centralStart : sorted.get(index + 1).localOffset;
                 source.seek(entry.localOffset); byte[] local = read(source, 30);
                 if (u32(local, 0) != 0x04034b50L || u16(local, 8) != entry.method
-                        || (u16(local, 6) & 1) != (entry.flags & 1)) throw new IOException("ZIP 本地文件头不一致。");
+                        || (u16(local, 6) & 1) != (entry.flags & 1)) {
+                    if (!recover) throw new IOException("ZIP 本地文件头不一致。");
+                    entry.badHeader = true;
+                    continue;
+                }
                 entry.localTime = u16(local, 10);
                 entry.dataStart = add(entry.localOffset, 30L + u16(local, 26) + u16(local, 28));
-                if (entry.dataStart > entry.boundary || entry.compressedSize > entry.boundary - entry.dataStart)
+                if (entry.dataStart > entry.boundary || entry.compressedSize > entry.boundary - entry.dataStart) {
+                    if (recover) { entry.badHeader = true; continue; }
                     throw new IOException("ZIP 条目数据重叠或越界。");
+                }
+                if (recover && !entry.encrypted()) entry.alternateCrc = redundantCrc(source, local, entry);
             }
             return entries;
         }
+    }
+
+    // An independent CRC is usable only if the local record agrees on both sizes.
+    // For streaming ZIPs the local fields are placeholders, not checksums.
+    private static long redundantCrc(RandomAccessFile source, byte[] local, Entry entry) throws IOException {
+        if (((u16(local, 6) ^ entry.flags) & 8) != 0) return -1;
+        if ((entry.flags & 8) == 0)
+            return u32(local, 18) == entry.compressedSize && u32(local, 22) == entry.size ? u32(local, 14) : -1;
+        long end = entry.dataStart + entry.compressedSize;
+        long length = entry.boundary - end;
+        if (length != 12 && length != 16 && length != 20 && length != 24) return -1;
+        source.seek(end);
+        byte[] descriptor = read(source, (int)length);
+        int offset = length == 16 || length == 24 ? 4 : 0;
+        if (offset != 0 && u32(descriptor, 0) != 0x08074b50L) return -1;
+        if (length < 20) {
+            if (u32(descriptor, offset+4) != entry.compressedSize || u32(descriptor, offset+8) != entry.size) return -1;
+        } else if (u64(descriptor, offset+4) != entry.compressedSize || u64(descriptor, offset+12) != entry.size) return -1;
+        return u32(descriptor, offset);
+    }
+
+    static ZipRepair.Result recover(File input, File output, BooleanSupplier stop, Consumer<String> log) throws IOException {
+        List<Entry> entries = readDirectory(input, stop, true);
+        if (entries == null) throw new IOException("没有找到完整的 ZIP 中央目录，请使用“从损坏 ZIP 找回文件”。");
+        File root = output.getCanonicalFile();
+        long total = 0;
+        for (Entry entry : entries) {
+            checkCancelled(stop);
+            if (entry.encrypted() || (entry.flags & 0x40) != 0) throw new IOException("CRC 修复仅支持未加密 ZIP。");
+            entry.target = safeTarget(root, entry.name, entry.directory);
+            total = add(total, entry.size);
+            if (total > SIZE_LIMIT) throw new IOException("单层解压大小超过 50 GB。");
+        }
+        makeDirectory(root, root);
+        long available = root.getUsableSpace();
+        if (available > 0 && available < total + 64L * 1024 * 1024) throw new IOException("修复空间不足，请释放空间后重试。");
+        ZipRepair.Result result = new ZipRepair.Result();
+        Progress progress = new Progress(log, total);
+        for (Entry entry : entries) {
+            checkCancelled(stop);
+            progress.phase = "检查 CRC：" + entry.name;
+            progress.report(0, false);
+            try {
+                if (entry.badHeader) { result.skip(entry.name, "本地文件头损坏"); continue; }
+                if (entry.directory) {
+                    if (entry.size != 0 || entry.crc != 0) result.skip(entry.name, "目录记录异常");
+                    else {
+                        makeDirectory(root, entry.target);
+                        if (!root.equals(entry.target)) result.verified.put(entry.target, 0L);
+                    }
+                    continue;
+                }
+                if (entry.method != 0 && entry.method != 8 && entry.method != 9 && entry.method != 12) {
+                    result.skip(entry.name, "不支持此压缩方法"); continue;
+                }
+                makeDirectory(root, entry.target.getParentFile());
+                File target = uniqueFile(entry.target);
+                try (RangeInputStream packed = new RangeInputStream(input, entry.dataStart, entry.compressedSize, stop);
+                     InputStream decoded = recoveryStream(packed, entry.method)) {
+                    long actual = copyVerified(decoded, target, entry, stop, progress);
+                    result.verified.put(target, actual);
+                    result.saved++;
+                    if (actual != entry.crc || (entry.alternateCrc >= 0 && actual != entry.alternateCrc))
+                        result.fixed(entry.name);
+                } catch (CorruptEntry | java.util.zip.ZipException | java.io.EOFException damage) {
+                    checkCancelled(stop);
+                    result.skip(entry.name, damage.getMessage());
+                }
+            } finally { progress.completed += entry.size; }
+        }
+        checkCancelled(stop);
+        if (result.saved == 0) throw new IOException("没有可通过 CRC 校验的文件。请重新下载或从备份恢复。");
+        return result;
     }
 
     private static String decodeName(byte[] name, Charset encoding) throws IOException {
@@ -510,6 +626,7 @@ public final class ZipDecoder {
 
     private static final class RangeInputStream extends InputStream {
         private final RandomAccessFile source;
+        private IOException readFailure;
         private final BooleanSupplier cancelled;
         private long remaining;
         RangeInputStream(File file, long start, long size, BooleanSupplier cancelled) throws IOException {
@@ -522,8 +639,14 @@ public final class ZipDecoder {
             checkCancelled(cancelled);
             if (length == 0) return 0;
             if (remaining == 0) return -1;
-            int count = source.read(buffer, offset, (int) Math.min(length, remaining));
-            if (count == -1) throw new IOException("ZIP 压缩数据不完整。");
+            int count;
+            try {
+                count = source.read(buffer, offset, (int) Math.min(length, remaining));
+                if (count == -1) throw new IOException("ZIP 压缩数据不完整。");
+            } catch (IOException error) {
+                readFailure = error;
+                throw error;
+            }
             remaining -= count; return count;
         }
         public void close() throws IOException { source.close(); }

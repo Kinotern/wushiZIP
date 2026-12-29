@@ -16,6 +16,11 @@ final class ZipDirectory {
     private static byte[] read(RandomAccessFile source,int size)throws IOException{byte[] data=new byte[size];source.readFully(data);return data;}
     private static void check(BooleanSupplier cancelled)throws IOException{if(Thread.currentThread().isInterrupted()||(cancelled!=null&&cancelled.getAsBoolean()))throw new InterruptedIOException("处理已取消。");}
     static ZipDirectory inspect(File file,BooleanSupplier cancelled)throws IOException{
+        return inspect(file,cancelled,false);
+    }
+    // Recovery still requires a bounded, parseable central directory. Only the
+    // per-entry local header check is deferred to the recovery reader.
+    static ZipDirectory inspect(File file,BooleanSupplier cancelled,boolean recover)throws IOException{
         try(RandomAccessFile source=new RandomAccessFile(file,"r")){
             int size=(int)Math.min(source.length(),65557L+1024L*1024L);long start=source.length()-size;
             source.seek(start);byte[] tail=read(source,size);
@@ -42,7 +47,7 @@ final class ZipDirectory {
                         byte[] header=read(source,46);if(le(header,0,4)!=0x02014b50L)throw new IOException("ZIP 中央目录无效");
                         long next=source.getFilePointer()+le(header,28,2)+le(header,30,2)+le(header,32,2),local=le(header,42,4);
                         if(next>centralEnd)throw new IOException("ZIP 中央目录越界");
-                        if(local!=0xffffffffL){long absolute=prefix+local;if(absolute>centralStart-30)throw new IOException("ZIP 本地目录越界");source.seek(absolute);if(le(read(source,4),0,4)!=0x04034b50L)throw new IOException("ZIP 本地记录无效");}
+                        if(local!=0xffffffffL){long absolute=prefix+local;if(absolute>centralStart-30)throw new IOException("ZIP 本地目录越界");if(!recover){source.seek(absolute);if(le(read(source,4),0,4)!=0x04034b50L)throw new IOException("ZIP 本地记录无效");}}
                         source.seek(next);
                     }
                     return new ZipDirectory(prefix,centralStart,centralEnd,count,endPosition+22+le(tail,end+20,2));

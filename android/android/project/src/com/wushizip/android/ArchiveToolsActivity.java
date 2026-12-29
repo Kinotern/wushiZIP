@@ -37,7 +37,7 @@ public final class ArchiveToolsActivity extends Activity {
     private SharedPreferences prefs;
     private ScrollView toolsPage;
     private LinearLayout browser;
-    private boolean browsing;
+    private boolean browsing, repairAfterPicking;
     private List<ArchiveCatalog.Entry> saveAfterPicking;
     private int dp(int value){return (int)(value*getResources().getDisplayMetrics().density+.5f);}
     private LinearLayout column(){LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);return row;}
@@ -89,7 +89,25 @@ public final class ArchiveToolsActivity extends Activity {
         action(tools,"保留原包解压",()->start(false));tools.addView(label("解压全部内容，保留原压缩包。"));
         action(tools,"边解压边回收空间",()->start(true));tools.addView(label("支持原地处理时会逐步清空原包。暂停后请保留应用和任务记录。"));
         action(tools,"查看未完成任务",this::pending);tools.addView(label("继续解压、继续保存结果，或恢复剩余压缩包。"));
+        action(tools,"修复 ZIP 的 CRC 错误",this::repairCrc);
+        tools.addView(label("核对文件内容与两处 CRC 记录，另存修复包和报告。已丢失的数据需要重新下载。"));
         action(tools,"从损坏 ZIP 找回文件",this::salvage);tools.addView(label("尝试找回还能读取并通过校验的文件，保留原 ZIP。"));
+    }
+    private void repairCrc(){
+        if(source==null){repairAfterPicking=true;pick();return;}
+        if(prefs.getString("output","").isEmpty()){repairAfterPicking=true;pickOutput();return;}
+        new AlertDialog.Builder(this).setTitle("修复 ZIP 的 CRC 错误")
+            .setMessage("适用于未加密、中央目录可读的 ZIP。只将大小正确且通过至少一处 CRC 校验的文件写入新包。无法验证的文件会列入报告，原包不变。")
+            .setPositiveButton("检查并另存 ZIP",(d,w)->work(()->{
+                verifyOutput();
+                message("正在读取 ZIP…");
+                File input=staged();
+                File results=new File(getFilesDir(),"results");results.mkdirs();
+                File output=Restorers.unique(results,"ZIP校验修复");
+                ZipRepair.Result result=ZipRepair.rebuild(input,output,stop::get,this::message);
+                export(output);
+                message(result.summary()+"。已另存 ZIP 和修复报告。");
+            })).setNegativeButton("取消",null).show();
     }
     private void createBrowser(){
         LinearLayout navigation=new LinearLayout(this);browser.addView(navigation);
@@ -133,6 +151,8 @@ public final class ArchiveToolsActivity extends Activity {
     protected void onActivityResult(int request,int result,Intent intent){
         super.onActivityResult(request,result,intent);
         List<ArchiveCatalog.Entry> selection=request==OUTPUT?saveAfterPicking:null;
+        boolean resumeRepair=repairAfterPicking && (request==OUTPUT || request==PICK);
+        repairAfterPicking=false;
         if(request==OUTPUT)saveAfterPicking=null;
         if(result!=RESULT_OK||intent==null||intent.getData()==null)return;
         Uri uri=intent.getData();
@@ -143,6 +163,7 @@ public final class ArchiveToolsActivity extends Activity {
         }else if(request==PICK){
             source=uri;displayName=name(uri);clearStaged();entries.clear();updateSourceLabel();browseFolder("");showStatus("");
         }
+        if(resumeRepair)repairCrc();
     }
     private String name(Uri uri){try(Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(cursor!=null&&cursor.moveToFirst())return cursor.getString(0);}catch(Exception ignored){}return "archive";}
     private void busy(boolean value){

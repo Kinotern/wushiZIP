@@ -31,6 +31,12 @@
 
 iOS 和 macOS 还可以在「归档工具」里从当前目录向下查找、全选匹配文件并导出。勾选「匹配相对路径」时，目录分隔符为 `/`。返回目录或重新查找都会保留勾选项。
 
+## Android：修复 ZIP 的 CRC 错误
+
+在「浏览归档 / 空间回收 / 恢复续解压」里选择「修复 ZIP 的 CRC 错误」，选择压缩包和保存位置，点「检查并另存 ZIP」。适用于中央目录可读的未加密 ZIP，支持存储、Deflate、Deflate64 和 BZip2。程序按原始长度和 CRC 核对文件；中央目录中的 CRC 损坏时，可用本地文件头或数据描述符中的独立记录复核。结果以存储方式重建，请为解压副本和新包预留空间。
+
+若有损坏项，只导出通过校验的文件并生成「仅恢复完好文件.zip」和「CRC修复报告.txt」。缺失的原始数据需从备份或原下载地址恢复。若中央目录也已丢失，可改用「从损坏 ZIP 找回文件」。一键解压遇到可识别的 CRC 或文件头错误时会自动尝试另存完好文件，部分完成时保留原包。
+
 ## GitHub Actions
 
 推送到 master、开启拉取请求，或在 [Actions → Build wushiZIP](https://github.com/Wugitshi/wushiZIP/actions/workflows/build.yml) 中点 **Run workflow**。五端并行构建，在运行页面的 **Artifacts** 区域分别下载：
