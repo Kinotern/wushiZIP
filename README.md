@@ -100,3 +100,5 @@ python Linux/cross_deb.py artifacts/linux-cross ../Linux/wushizip_1.7.1_amd64.de
 | **[NanaZip](https://github.com/M2Team/NanaZip)** | Windows 文件管理器和右键菜单的兼容参考 |
 
 随附组件的来源与许可证可在 [第三方目录](third-party/) 和各组件目录中查看。
+
+密码本推荐 https://github.com/youyou-sudo/compressed_password_book 感谢提供suki~
