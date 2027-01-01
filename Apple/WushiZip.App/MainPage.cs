@@ -270,21 +270,6 @@ public sealed partial class MainPage : ContentPage
         finally { EndOperation(operation); }
     }
 
-    // Cold launches can deliver URLs before the MAUI window exists. Do not interrupt
-    // an active task or discard edits on a subpage to display a new document.
-    private static readonly Queue<FileImport[]> pending = new();
-    private static MainPage? visiblePage;
-
-    internal static bool OpenDocuments(IEnumerable<UIKit.UIOpenUrlContext> contexts)
-    {
-        var documents = contexts.Select(c => c.Url).Where(url => url.IsFileUrl && url.Path != null)
-            .Select(url => new FileImport(url)).ToArray();
-        if (documents.Length == 0) return false;
-        pending.Enqueue(documents);
-        visiblePage?.ScheduleImport();
-        return true;
-    }
-
     protected override void OnAppearing()
     {
         base.OnAppearing();

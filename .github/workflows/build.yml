@@ -163,6 +163,9 @@ jobs:
           python-version: "3.12"
       - name: Restore verified SFX module
         run: python scripts/build/restore_inputs.py apple --from-git
+      - name: Test Apple startup document imports
+        working-directory: Apple
+        run: dotnet run --project ../tests/AppleStartup/AppleStartup.csproj -c Release
       - name: Test Apple archive operations
         if: matrix.platform == 'macos'
         working-directory: Apple

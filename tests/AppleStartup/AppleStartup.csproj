@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(HostTestTargetFramework)' == ''">net11.0</TargetFramework>
+    <TargetFramework Condition="'$(HostTestTargetFramework)' != ''">$(HostTestTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Apple/WushiZip.App/MainPage.OpenDocuments.cs" Link="MainPage.OpenDocuments.cs" />
+  </ItemGroup>
+</Project>
